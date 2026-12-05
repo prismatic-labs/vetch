@@ -105,6 +105,60 @@ describe("long-context pricing (parity with Python)", () => {
   });
 });
 
+async function costOf(modelId, inputTokens, output = 1000) {
+  return createVetchEvent({
+    operation: "generate",
+    model: { provider: modelId.startsWith("claude") ? "anthropic" : "openai", modelId },
+    params: {},
+    result: generateResult({
+      inputTokens,
+      outputTokens: { total: output, text: output, reasoning: 0 },
+    }),
+    startTimeMs: Date.now(),
+    options: {},
+  });
+}
+const plain = { total: 1000, noCache: 1000, cacheRead: 0, cacheWrite: 0 };
+
+describe("a price is never borrowed from another model (parity with Python)", () => {
+  it("prices exact rows and dated snapshots of them", async () => {
+    expect((await costOf("claude-opus-5-5", plain)).estimated_cost_usd).toBeCloseTo(0.024);
+    expect((await costOf("o3-2025-04-16", plain)).estimated_cost_usd).toBeGreaterThan(0);
+    expect((await costOf("claude-sonnet-4-5-20250929", plain)).estimated_cost_usd).toBeCloseTo(0.018);
+  });
+  it.each(["gpt-7-nova", "claude-opus-9", "gpt-5.5-ultra", "totally-unknown"])(
+    "leaves %s blank but still estimates energy",
+    async (modelId) => {
+      const event = await costOf(modelId, plain);
+      expect(event.estimated_cost_usd).toBeNull();
+      expect(event.estimated_cost_input_usd).toBeNull();
+      expect(event.billing_tier).toBe("none");
+      expect(event.estimated_energy_wh).toBeGreaterThan(0);
+      expect(event.vetch_warnings.some((w) => w.includes("No list price"))).toBe(true);
+    },
+  );
+});
+
+describe("cache writes are billed once", () => {
+  it("does not charge the plain input rate on top of the write rate", async () => {
+    // total includes writes: 10k fresh + 90k written, all under every price tier.
+    const event = await costOf(
+      "claude-sonnet-4-6",
+      { total: 100000, noCache: 10000, cacheRead: 0, cacheWrite: 90000 },
+      0,
+    );
+    expect(event.estimated_cost_usd).toBeCloseTo(10 * 0.003 + 90 * 0.003 * 1.25);
+  });
+  it("counts writes towards the long-prompt price tier", async () => {
+    const event = await costOf(
+      "claude-haiku-5-5",
+      { total: 150000, noCache: 10000, cacheRead: 0, cacheWrite: 140000 },
+      0,
+    );
+    expect(event.estimated_cost_usd).toBeCloseTo((10 * 0.0001 + 140 * 0.0001 * 1.25) * 5);
+  });
+});
+
 describe("conservative family fallback", () => {
   it("large hint picks frontier", () => {
     expect(resolveModelMatch("gemini-9-pro").resolvedModel).toBe("gemini-3.1-pro");

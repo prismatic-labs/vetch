@@ -222,7 +222,7 @@ def _empty_visible_confidence(stats: SessionStats) -> str:
     summary = stats.summary()
     empty_fraction = float(summary.get("recent_empty_visible_output_fraction") or 0.0)
     empty_count = int(summary.get("recent_empty_visible_output_count") or 0)
-    avg_output_tokens = float(summary.get("recent_avg_output_tokens") or 0.0)
+    avg_generated_tokens = float(summary.get("recent_avg_generated_tokens") or 0.0)
     cap_hit_fraction = float(summary.get("recent_output_cap_hit_fraction") or 0.0)
     cap_hit_count = int(summary.get("recent_output_cap_hit_count") or 0)
     fraction_trigger = _threshold(
@@ -238,7 +238,7 @@ def _empty_visible_confidence(stats: SessionStats) -> str:
         and cap_hit_fraction >= 0.8
     ):
         return "high"
-    if empty_count >= 10 and empty_fraction >= 0.8 and avg_output_tokens >= 100:
+    if empty_count >= 10 and empty_fraction >= 0.8 and avg_generated_tokens >= 100:
         return "high"
     if empty_count >= 4 and empty_fraction >= fraction_trigger:
         return "medium"
@@ -769,7 +769,8 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
         visible_count_window >= empty_min_window
         and empty_visible_count >= 4
         and empty_visible_fraction >= empty_fraction
-        and avg_output_tokens >= EMPTY_VISIBLE_OUTPUT_TOKEN_THRESHOLD
+        and float(summary.get("recent_avg_generated_tokens") or 0.0)
+        >= EMPTY_VISIBLE_OUTPUT_TOKEN_THRESHOLD
     ):
         cap_sentence = (
             f" {output_cap_hit_count} of those calls appear to have hit the requested "

@@ -48,12 +48,87 @@
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
   },
+  "claude-fable-5": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.1,
+    "usd_per_1k_input": 0.01,
+    "usd_per_1k_output": 0.05
+  },
+  "claude-fable-5-1": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.025,
+    "usd_per_1k_input": 0.01,
+    "usd_per_1k_output": 0.05
+  },
+  "claude-fable-5-2": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.025,
+    "usd_per_1k_input": 0.008,
+    "usd_per_1k_output": 0.04
+  },
   "claude-haiku-4-5": {
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
     "usd_per_1k_input": 0.001,
     "usd_per_1k_output": 0.005
+  },
+  "claude-haiku-5-5": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.1,
+    "tier_multiplier_input": 5.0,
+    "tier_multiplier_output": 5.0,
+    "tier_threshold": 100000,
+    "usd_per_1k_input": 0.0001,
+    "usd_per_1k_output": 0.0005
+  },
+  "claude-mythos-5": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.1,
+    "usd_per_1k_input": 0.01,
+    "usd_per_1k_output": 0.05
+  },
+  "claude-mythos-5-1": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.025,
+    "usd_per_1k_input": 0.01,
+    "usd_per_1k_output": 0.05
+  },
+  "claude-mythos-5-2": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.025,
+    "usd_per_1k_input": 0.008,
+    "usd_per_1k_output": 0.04
+  },
+  "claude-opus-4": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.1,
+    "usd_per_1k_input": 0.015,
+    "usd_per_1k_output": 0.075
+  },
+  "claude-opus-4-1": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.1,
+    "usd_per_1k_input": 0.015,
+    "usd_per_1k_output": 0.075
   },
   "claude-opus-4-5": {
     "as_of": "2026-06-23",
@@ -87,6 +162,22 @@
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025
   },
+  "claude-opus-5": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.1,
+    "usd_per_1k_input": 0.005,
+    "usd_per_1k_output": 0.025
+  },
+  "claude-opus-5-5": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.05,
+    "usd_per_1k_input": 0.004,
+    "usd_per_1k_output": 0.02
+  },
   "claude-sonnet-4": {
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
@@ -109,6 +200,22 @@
     "cache_read_discount": 0.1,
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
+  },
+  "claude-sonnet-5": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.1,
+    "usd_per_1k_input": 0.002,
+    "usd_per_1k_output": 0.01
+  },
+  "claude-sonnet-5-5": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_creation_premium_1h": 2.0,
+    "cache_read_discount": 0.05,
+    "usd_per_1k_input": 0.002,
+    "usd_per_1k_output": 0.01
   },
   "deepseek-r1": {
     "usd_per_1k_input": 0.00055,
@@ -133,6 +240,14 @@
     "usd_per_1k_output": 0.0004
   },
   "gemini-2.5-flash": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.1,
+    "usd_per_1k_input": 0.0003,
+    "usd_per_1k_output": 0.0025
+  },
+  "gemini-2.5-flash-lite": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.1,
     "usd_per_1k_input": 0.0001,
     "usd_per_1k_output": 0.0004
   },
@@ -170,11 +285,50 @@
     "usd_per_1k_input": 0.0015,
     "usd_per_1k_output": 0.009
   },
-  "gemini-3.6-flash": {
-    "as_of": "2026-08-07",
+  "gemini-3.5-flash-lite": {
+    "as_of": "2026-12-04",
     "cache_read_discount": 0.1,
+    "usd_per_1k_input": 0.0003,
+    "usd_per_1k_output": 0.0025
+  },
+  "gemini-3.6-flash": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.1,
+    "notes": "Standard rate from 2027-01-01. Google charges half of it (input, output and cache) until 2026-12-31.",
     "usd_per_1k_input": 0.0015,
     "usd_per_1k_output": 0.0075
+  },
+  "gemini-3.8-flash": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.1,
+    "notes": "Standard rate from 2027-01-01. Google charges half of it (input, output and cache) until 2026-12-31.",
+    "usd_per_1k_input": 0.0015,
+    "usd_per_1k_output": 0.0075
+  },
+  "gemini-4-argon": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.05,
+    "notes": "Deprecated: from 2026-12-15 Google routes this id to gemini-4-carbon, at the same price.",
+    "usd_per_1k_input": 0.004,
+    "usd_per_1k_output": 0.02
+  },
+  "gemini-4-carbon": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.05,
+    "usd_per_1k_input": 0.004,
+    "usd_per_1k_output": 0.02
+  },
+  "gemini-4-hydrogen": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.05,
+    "usd_per_1k_input": 0.0015,
+    "usd_per_1k_output": 0.0075
+  },
+  "gemini-4-neon": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.05,
+    "usd_per_1k_input": 0.003,
+    "usd_per_1k_output": 0.015
   },
   "gemma-4-31b-it": {
     "as_of": "2026-08-08",
@@ -289,6 +443,25 @@
     "usd_per_1k_input": 0.03,
     "usd_per_1k_output": 0.18
   },
+  "gpt-5.5": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 0.1,
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.005,
+    "usd_per_1k_output": 0.03
+  },
+  "gpt-5.5-pro": {
+    "as_of": "2026-12-04",
+    "cache_read_discount": 1.0,
+    "notes": "OpenAI lists no cached-input price for this model, so cache reads are priced as ordinary input.",
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.03,
+    "usd_per_1k_output": 0.18
+  },
   "gpt-5.6-luna": {
     "as_of": "2026-08-07",
     "cache_creation_premium": 1.25,
@@ -318,6 +491,76 @@
     "tier_threshold": 272000,
     "usd_per_1k_input": 0.002,
     "usd_per_1k_output": 0.012
+  },
+  "gpt-6-astra": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_read_discount": 0.1,
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.01,
+    "usd_per_1k_output": 0.05
+  },
+  "gpt-6-luna": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_read_discount": 0.1,
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.0001,
+    "usd_per_1k_output": 0.0005
+  },
+  "gpt-6-sol": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_read_discount": 0.1,
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.002,
+    "usd_per_1k_output": 0.01
+  },
+  "gpt-6.1-sol": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_read_discount": 0.05,
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.002,
+    "usd_per_1k_output": 0.01
+  },
+  "gpt-6.1-terra": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_read_discount": 0.05,
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.001,
+    "usd_per_1k_output": 0.005
+  },
+  "gpt-6.2-astra": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_read_discount": 0.05,
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.008,
+    "usd_per_1k_output": 0.04
+  },
+  "gpt-6.2-sol": {
+    "as_of": "2026-12-04",
+    "cache_creation_premium": 1.25,
+    "cache_read_discount": 0.05,
+    "tier_multiplier_input": 2.0,
+    "tier_multiplier_output": 1.5,
+    "tier_threshold": 272000,
+    "usd_per_1k_input": 0.002,
+    "usd_per_1k_output": 0.01
   },
   "llama-3-70b": {
     "usd_per_1k_input": 0.0,

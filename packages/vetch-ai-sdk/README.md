@@ -103,9 +103,9 @@ await generateText({
 
 ## Advisories
 
-- `TRUNC-001`: generation ended at the token limit.
+- `TRUNC-001`: one generation ended at the token limit. (In Python, half of a window of calls.)
 - `EMPTY-001`: provider reported output tokens but app-visible output was empty.
-- `BABBLE-001`: high decode volume.
+- `BABBLE-001`: high decode volume in one call. (In Python, the average over a window of calls.)
 - `TOOL-SPIN-001`: many tool calls in a single response.
 - `PROTO-001`: app expected tool progress, but recent calls spent output tokens without valid tool calls.
 - `VOID-001`: app reported repeated invalid tool calls.
@@ -116,14 +116,15 @@ await generateText({
 - `ERROR-001`: repeated model-call errors in a rolling window.
 - `STREAM-001`: repeated incomplete or cancelled streams.
 - `REASONING-001`: reasoning-capable models returning no reasoning-token telemetry.
-- `STALL-001`, `CACHE-001`, `CACHE-002`: Python-aligned rolling session advisories for low-output stalls and cache opportunities.
+- `STALL-001`: more than 10 calls, at least 80% of the last 20 with 5 or fewer generated tokens (reasoning included), and at least half with the same input length. Same rule as Python.
+- `CACHE-001`, `CACHE-002`: rolling session advisories for cache opportunities.
 - `BUDGET-001`: configured per-request budget threshold exceeded (`budget_exceeded: true`).
 
 Rolling advisories (STALL, CACHE, ERROR, STREAM, REASONING, PROTO-001) require `attribution.sessionId`. Without it, only **per-call** advisories run so unrelated traffic cannot share one rolling window. Reuse one `withVetch` model across requests when each call sets `sessionId`.
 
 ## Model coverage and self-hosted cost
 
-Every event carries `model_match`, recording how the model name resolved against the bundled registry: `exact`, `alias` (curated dated/`-latest`/`-preview` equivalence), `prefix` (algorithmic shorten), `family` (conservative same-family proxy), or `fallback` (unknown). Matching is case-insensitive. `prefix` and `family` are proxies, so their `energy_tier` is floored to 3 (order-of-magnitude) — a current-gen model the registry hasn't caught up to is flagged low-confidence rather than presented as exact. This mirrors the Python SDK.
+Every event carries `model_match`, recording how the model name resolved against the bundled registry: `exact`, `alias` (curated dated/`-latest`/`-preview` equivalence), `prefix` (algorithmic shorten), `family` (conservative same-family proxy), or `fallback` (unknown). Matching is case-insensitive. `prefix` and `family` are proxies, so their `energy_tier` is floored to 3 (order-of-magnitude) and their cost is `null` unless only a date or a suffix such as `-latest` was dropped. A current-gen model the registry hasn't caught up to is flagged low-confidence rather than presented as exact. This mirrors the Python SDK.
 
 Cost is routed by the endpoint, so a non-OpenAI endpoint is never billed OpenAI's per-token rates. Vetch classifies the model's `baseURL`:
 

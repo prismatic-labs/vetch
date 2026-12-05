@@ -18,6 +18,7 @@ class BaseCallbackHandlerFallback:
     """Minimal callback-handler surface when LangChain is not installed."""
 
     raise_error: bool = False
+    run_inline: bool = False
 
 
 def resolve_callback_handler_base() -> type[BaseCallbackHandlerFallback]:

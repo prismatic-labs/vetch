@@ -141,6 +141,21 @@ class StallDetected(VetchInterrupt):
         wasted_cost_usd: Estimated cost of the stalled calls so far.
         request_count: Number of calls in the stalled window.
         fallback_model: Suggested fallback model from configuration, or None.
+        blocked_calls: How many calls this session has refused, this one included.
+            More than 1 means an earlier StallDetected was caught and the loop
+            carried on.
+
+    This is an ordinary ``Exception``, so that web servers and task queues can
+    report it like any other failure. The price is that ``except Exception`` in a
+    retry loop catches it too. Every further call is refused before it reaches the
+    provider, so nothing more is spent, but the loop keeps spinning. Let it out::
+
+        try:
+            step()
+        except vetch.VetchInterrupt:
+            raise
+        except Exception:
+            retry()
     """
 
     def __init__(
@@ -149,8 +164,10 @@ class StallDetected(VetchInterrupt):
         wasted_cost_usd: float = 0.0,
         request_count: int = 0,
         fallback_model: str | None = None,
+        blocked_calls: int = 1,
     ) -> None:
         super().__init__(message)
+        self.blocked_calls = blocked_calls
         self.wasted_cost_usd = wasted_cost_usd
         self.request_count = request_count
         self.fallback_model = fallback_model

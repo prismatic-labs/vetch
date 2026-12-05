@@ -13,6 +13,8 @@ import os
 import warnings
 from typing import Any
 
+from vetch.schema import is_unpriced
+
 # Track if warning has been issued
 _EXPERIMENTAL_WARNING_ISSUED = False
 
@@ -22,6 +24,7 @@ _CI_STATS = {
     "energy_wh": 0.0,
     "carbon_g": 0.0,
     "cost_usd": 0.0,
+    "unpriced": 0,
 }
 
 def is_ci() -> bool:
@@ -48,6 +51,8 @@ def track_ci_event(event: dict[str, Any]) -> None:
     _CI_STATS["energy_wh"] += event.get("estimated_energy_wh") or 0.0
     _CI_STATS["carbon_g"] += event.get("estimated_carbon_g") or 0.0
     _CI_STATS["cost_usd"] += event.get("estimated_cost_usd") or 0.0
+    if is_unpriced(event):
+        _CI_STATS["unpriced"] += 1
 
 def _print_ci_summary() -> None:
     """Print ASCII summary table to stdout."""
@@ -61,6 +66,8 @@ def _print_ci_summary() -> None:
     print(f"Total Energy:     {_CI_STATS['energy_wh']:.3f} Wh")
     print(f"Total Carbon:     {_CI_STATS['carbon_g']:.3f} g CO2e")
     print(f"Estimated Cost:   ${_CI_STATS['cost_usd']:.4f}")
+    if _CI_STATS.get("unpriced"):
+        print(f"No known price:   {_CI_STATS['unpriced']} calls (not in the cost)")
     print("-" * 40)
     print("Efficiency Check Complete.")
     print("=" * 40 + "\n")

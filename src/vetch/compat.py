@@ -8,17 +8,24 @@ This module handles:
 
 from __future__ import annotations
 
+import logging
 import sys
 from typing import NamedTuple
+
+logger = logging.getLogger(__name__)
 
 # Minimum Python version
 MIN_PYTHON_VERSION = (3, 9)
 
-# Tested SDK versions (we warn if not in this range)
-TESTED_OPENAI_VERSIONS = ("1.0.0", "3.0.0")  # [min, max)
+# SDK versions Vetch is tested with. Outside this range calls are still recorded,
+# with one warning per process. Vetch once declined to patch instead, and a new
+# OpenAI major then meant that nothing was recorded for months.
+TESTED_OPENAI_VERSIONS = ("1.0.0", "4.0.0")  # [min, max)
 TESTED_VERTEXAI_VERSIONS = ("1.0.0", "3.0.0")  # [min, max)
-TESTED_ANTHROPIC_VERSIONS = ("0.18.0", "1.0.0")  # [min, max)
-TESTED_GENAI_VERSIONS = ("0.1.0", "3.0.0")  # [min, max)
+TESTED_ANTHROPIC_VERSIONS = ("0.18.0", "3.0.0")  # [min, max)
+TESTED_GENAI_VERSIONS = ("0.1.0", "4.0.0")  # [min, max)
+
+_warned_untested: set[str] = set()
 
 
 class VersionInfo(NamedTuple):
@@ -75,44 +82,6 @@ def version_in_range(version: str, min_version: str, max_version: str) -> bool:
     return min_v <= v < max_v
 
 
-def get_openai_version() -> VersionInfo:
-    """Detect OpenAI SDK version.
-
-    Returns:
-        VersionInfo with version details and tested status.
-    """
-    try:
-        import openai  # type: ignore[import-not-found]
-
-        version = getattr(openai, "__version__", None)
-        if version is None:
-            return VersionInfo("openai", None, True, False)
-
-        tested = version_in_range(version, *TESTED_OPENAI_VERSIONS)
-        return VersionInfo("openai", version, True, tested)
-    except ImportError:
-        return VersionInfo("openai", None, False, False)
-
-
-def get_vertexai_version() -> VersionInfo:
-    """Detect Vertex AI SDK version.
-
-    Returns:
-        VersionInfo with version details and tested status.
-    """
-    try:
-        import google.cloud.aiplatform as aiplatform
-
-        version = getattr(aiplatform, "__version__", None)
-        if version is None:
-            return VersionInfo("vertexai", None, True, False)
-
-        tested = version_in_range(version, *TESTED_VERTEXAI_VERSIONS)
-        return VersionInfo("vertexai", version, True, tested)
-    except ImportError:
-        return VersionInfo("vertexai", None, False, False)
-
-
 def _distribution_version(dist_name: str) -> str | None:
     """Read an installed distribution version (not ``module.__version__``)."""
     try:
@@ -133,22 +102,59 @@ def _module_installed(module_name: str) -> bool:
         return False
 
 
+def _sdk_version(
+    label: str, module_name: str, dist_name: str, tested_range: tuple[str, str]
+) -> VersionInfo:
+    """Look up an SDK's version without importing it, which can take seconds."""
+    module = sys.modules.get(module_name)
+    if module is None and (module_name in sys.modules or not _module_installed(module_name)):
+        return VersionInfo(label, None, False, False)
+    if module is not None:
+        version = getattr(module, "__version__", None)
+    else:
+        version = _distribution_version(dist_name)
+    if not isinstance(version, str):
+        return VersionInfo(label, None, True, False)
+    return VersionInfo(label, version, True, version_in_range(version, *tested_range))
+
+
+def get_openai_version() -> VersionInfo:
+    """Detect OpenAI SDK version."""
+    return _sdk_version("openai", "openai", "openai", TESTED_OPENAI_VERSIONS)
+
+
+def get_vertexai_version() -> VersionInfo:
+    """Detect Vertex AI SDK version."""
+    return _sdk_version(
+        "vertexai",
+        "google.cloud.aiplatform",
+        "google-cloud-aiplatform",
+        TESTED_VERTEXAI_VERSIONS,
+    )
+
+
 def get_anthropic_version() -> VersionInfo:
     """Detect Anthropic SDK version."""
-    if not _module_installed("anthropic"):
-        return VersionInfo("anthropic", None, False, False)
-    ver = _distribution_version("anthropic")
-    tested = version_in_range(ver, *TESTED_ANTHROPIC_VERSIONS) if ver else False
-    return VersionInfo("anthropic", ver, True, tested)
+    return _sdk_version("anthropic", "anthropic", "anthropic", TESTED_ANTHROPIC_VERSIONS)
 
 
 def get_genai_version() -> VersionInfo:
     """Detect Google GenAI SDK version."""
-    if not _module_installed("google.genai"):
-        return VersionInfo("google_genai", None, False, False)
-    ver = _distribution_version("google-genai")
-    tested = version_in_range(ver, *TESTED_GENAI_VERSIONS) if ver else False
-    return VersionInfo("google_genai", ver, True, tested)
+    return _sdk_version("google_genai", "google.genai", "google-genai", TESTED_GENAI_VERSIONS)
+
+
+def warn_if_untested(info: VersionInfo) -> None:
+    """Say once per process that an SDK is outside the tested versions."""
+    if not info.version or info.tested or info.name in _warned_untested:
+        return
+    _warned_untested.add(info.name)
+    logger.warning(
+        "vetch: %s %s is outside the versions Vetch is tested with. Calls are still "
+        "recorded. If figures look wrong, please report it: "
+        "https://github.com/prismatic-labs/vetch/issues",
+        info.name,
+        info.version,
+    )
 
 
 def get_all_sdk_versions() -> dict[str, VersionInfo]:

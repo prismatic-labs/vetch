@@ -6,25 +6,29 @@ This document explains the two-layer detection model: how API calls are intercep
 
 ## Layer 1 — Call interception
 
-### `instrument()`: module-level monkeypatching
+### Hooks on the SDK's methods
 
-When you call `vetch.instrument()` at startup, it patches the provider SDK class itself — not an instance. For OpenAI this means patching `openai.OpenAI.__init__` (and `AsyncOpenAI.__init__`) so that every new client object that is instantiated after the call automatically has its `chat.completions.create` method replaced.
+`vetch.instrument()` and `vetch.wrap()` hook the methods on the provider SDK's classes. For OpenAI that is `create` and `parse` on the chat completions, responses and embeddings classes. A hook applies to every client, including clients created before Vetch was called. An SDK that is not imported yet is hooked when it is imported, so the order of your imports does not matter.
 
-The replacement is a `_WeakChatWrapper` (sync) or `_WeakAsyncChatWrapper` (async). The wrapper:
+A hook only calls the original method, unless `instrument()` was called or the call is made inside a `wrap()` block. If an SDK's classes are not where Vetch expects them, `instrument()` falls back to patching each new client when it is created.
 
-1. Stores the original `create` function in a `WeakKeyDictionary` keyed by the `completions` object, which avoids GC cycles.
-2. On every call, runs `apply_stall_action()` **before** forwarding to the original (the circuit breaker check).
+For a call that is recorded, the hook uses a `_WeakChatWrapper` (sync) or `_WeakAsyncChatWrapper` (async), which:
+
+1. Notes when the call started.
+2. Runs `apply_stall_action()` **before** forwarding to the original (the circuit breaker check).
 3. Calls the real `create(*args, **kwargs)` — the LLM call is never skipped or delayed.
 4. On success, calls `_after_create(result, ...)` which reads `response.usage` and captures `{input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens}` from the provider's metadata fields. Prompt text is not read. For EMPTY-001 diagnostics, providers may count visible completion characters and immediately discard the text.
 5. Passes those values to `ctx.capture(...)`, which triggers `VetchContext._emit_event()`, which writes to local storage, updates stats, and exports to OTel.
 
 For streaming responses, the response is wrapped in `StreamWrapper`, which accumulates chunk-level token counts and fires `_emit_event()` on the final chunk.
 
-If a `wrap()` context is already active (manual instrumentation), `_after_create` reuses it — calls are never double-counted. If no context exists, `auto_context_for_instrumented_call` creates a temporary `VetchContext` scoped to that single call.
+If a `wrap()` context is already active (manual instrumentation), `_after_create` reuses it, so calls are never double-counted. A block with several calls emits one event per call.
+
+A stream is recorded when it ends, when it is closed, or when the host stops reading it. `for chunk in stream: break` gives Vetch no signal at that moment, so the event is written when the enclosing `wrap()` or `Session` closes, at the next Vetch call, or at exit. It is marked `complete: false`, and its output tokens are estimated from the text that arrived. If no context exists, `auto_context_for_instrumented_call` creates a temporary `VetchContext` scoped to that single call.
 
 ### `wrap()`: explicit per-call context
 
-`wrap()` is a context manager that creates a `VetchContext` and sets it as the active context via a `ContextVar`. The provider interceptors check `get_active_context()` and capture into it. On `__exit__`, `_emit_event()` runs. This is the lower-level primitive; `instrument()` builds on top of it.
+`wrap()` is a context manager that creates a `VetchContext` and sets it as the active context via a `ContextVar`. The provider interceptors check `get_active_context()` and capture into it. On `__exit__`, `_emit_event()` runs. `instrument()` builds on top of it: it opens such a context around each call that has none.
 
 ### What is and is not read
 

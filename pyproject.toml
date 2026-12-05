@@ -42,7 +42,7 @@ Issues = "https://github.com/prismatic-labs/vetch/issues"
 
 [project.optional-dependencies]
 # Provider SDKs (uniform, first-class extras: pip install vetch[<provider>])
-openai = ["openai>=1.0,<2.0"]
+openai = ["openai>=1.0"]
 anthropic = ["anthropic>=0.18"]
 vertexai = ["google-cloud-aiplatform>=1.0"]
 genai = ["google-genai>=0.1.0"]  # Google GenAI SDK

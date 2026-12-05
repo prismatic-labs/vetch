@@ -91,7 +91,9 @@ def attach_to_otel_span(event: InferenceEvent) -> bool:
         # Attach headline metrics
         span.set_attribute("vetch.energy_wh", event.get("estimated_energy_wh") or 0.0)
         span.set_attribute("vetch.carbon_g", event.get("estimated_carbon_g") or 0.0)
-        span.set_attribute("vetch.cost_usd", event.get("estimated_cost_usd") or 0.0)
+        cost_usd = event.get("estimated_cost_usd")
+        if cost_usd is not None:  # None means "no known price", which is not $0.
+            span.set_attribute("vetch.cost_usd", cost_usd)
 
         # Attach metadata
         span.set_attribute("vetch.model", event.get("model", "unknown"))
@@ -339,11 +341,12 @@ def _export_event_sync(event: InferenceEvent) -> bool:
             # Vetch metrics
             energy = event.get("estimated_energy_wh") or 0.0
             carbon = event.get("estimated_carbon_g") or 0.0
-            cost = event.get("estimated_cost_usd") or 0.0
+            cost = event.get("estimated_cost_usd")
 
             span.set_attribute("vetch.energy_wh", energy)
             span.set_attribute("vetch.carbon_g", carbon)
-            span.set_attribute("vetch.cost_usd", cost)
+            if cost is not None:  # None means "no known price", which is not $0.
+                span.set_attribute("vetch.cost_usd", cost)
             span.set_attribute("vetch.energy_tier", event.get("energy_tier", 3))
             span.set_attribute("vetch.signal_quality", event.get("signal_quality", "unknown"))
             span.set_attribute("vetch.model_match", event.get("model_match", "fallback"))
@@ -433,7 +436,7 @@ def _export_event_sync(event: InferenceEvent) -> bool:
             _energy_histogram.record(energy, attributes)
         if _carbon_histogram:
             _carbon_histogram.record(carbon, attributes)
-        if _cost_histogram:
+        if _cost_histogram and cost is not None:
             _cost_histogram.record(cost, attributes)
         if _request_counter:
             _request_counter.add(1, attributes)

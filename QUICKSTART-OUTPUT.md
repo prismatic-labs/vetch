@@ -92,7 +92,7 @@ app = FastAPI()
 async def ingest(request: Request):
     event = await request.json()
     # Store in your database, forward to analytics, etc.
-    print(f"{event['provider']}/{event['model']} — ${event.get('estimated_cost_usd', 0):.5f}")
+    print(f"{event['provider']}/{event['model']}: ${event.get('estimated_cost_usd') or 0:.5f}")
     return {"ok": True}
 ```
 

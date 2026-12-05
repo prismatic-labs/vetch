@@ -19,10 +19,11 @@ pip install vetch
 ```python
 import vetch
 vetch.instrument(region="us-east-1", tags={"service": "my-service"})
+vetch.configure_storage()       # keep call metadata for the audit
 vetch.set_stall_action("warn")  # observe without blocking
 ```
 
-One import, one line. Every LLM call across all providers is now tracked.
+Every LLM call across all providers is now tracked. `configure_storage()` writes the metadata, never prompts or completions, to `~/.vetch/usage.db` on this machine. It is off by default, and without it `vetch audit` has nothing to read.
 
 ### Step 2 — Tag your calls (Days 1–7)
 

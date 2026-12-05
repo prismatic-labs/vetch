@@ -5,21 +5,16 @@ Captures model, token usage, and image counts without reading prompt content.
 
 from __future__ import annotations
 
-import logging
-import threading
-import time
+import sys
 from typing import Any
 
-from vetch.context import get_active_context
+from vetch._instrumentation import hook_method
+from vetch._streams import fail_open_metering
+from vetch.context import get_active_context, mark_call_start
 from vetch.schema import ImageUsage, TextUsage, Usage
 from vetch.wrapper import auto_context_for_instrumented_call
 
-logger = logging.getLogger(__name__)
-
 _module_instrumented = False
-_module_lock = threading.Lock()
-_original_generate: Any | None = None
-_original_chat: Any | None = None
 
 
 def _count_images(kwargs: dict[str, Any]) -> int:
@@ -54,6 +49,7 @@ def _usage_from_response(response: Any, n_images: int) -> Usage:
     return result
 
 
+@fail_open_metering
 def _capture_after(
     model: str,
     response: Any,
@@ -98,16 +94,16 @@ def _capture_after(
     )
 
 
-def _wrap_call(original: Any, method_name: str) -> Any:
-    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+def _metered_call(client: Any, original: Any) -> Any:
+    def call(*args: Any, **kwargs: Any) -> Any:
         model = str(kwargs.get("model") or (args[0] if args else "unknown"))
         with auto_context_for_instrumented_call("ollama", model=model):
             from vetch.capabilities import stage_request_tools
 
             stage_request_tools("ollama", kwargs)
-            start = time.monotonic()
+            mark_call_start()
             try:
-                response = original(self, *args, **kwargs)
+                response = original(client, *args, **kwargs)
             except Exception as exc:
                 active = get_active_context()
                 if active is not None:
@@ -120,61 +116,29 @@ def _wrap_call(original: Any, method_name: str) -> Any:
                     )
                 raise
             _capture_after(model, response, kwargs)
-            _ = start
             return response
 
-    wrapper.__name__ = getattr(original, "__name__", method_name)
-    return wrapper
+    return call
+
+
+def hook_methods(module_name: str, module: Any) -> None:
+    """Hook the client class in ``module`` (see ``vetch._instrumentation``)."""
+    for method_name in ("generate", "chat"):
+        hook_method(getattr(module, "Client", None), method_name, _metered_call)
 
 
 def instrument_ollama_module() -> bool:
-    """Patch ollama.Client generate/chat when the package is already imported."""
-    global _module_instrumented, _original_generate, _original_chat
-    if _module_instrumented:
-        return True
-
-    with _module_lock:
-        if _module_instrumented:
-            return True
-        try:
-            import ollama
-        except ImportError:
-            return False
-
-        client_cls = getattr(ollama, "Client", None)
-        if client_cls is None:
-            return False
-
-        if hasattr(client_cls, "generate") and _original_generate is None:
-            _original_generate = client_cls.generate
-            client_cls.generate = _wrap_call(_original_generate, "generate")  # type: ignore[method-assign]
-
-        if hasattr(client_cls, "chat") and _original_chat is None:
-            _original_chat = client_cls.chat
-            client_cls.chat = _wrap_call(_original_chat, "chat")  # type: ignore[method-assign]
-
-        _module_instrumented = True
-        logger.debug("Instrumented ollama.Client")
-        return True
+    """Hook ollama.Client generate/chat when the package is already imported."""
+    global _module_instrumented
+    module = sys.modules.get("ollama")
+    if module is None or getattr(module, "Client", None) is None:
+        return False
+    hook_methods("ollama", module)
+    _module_instrumented = True
+    return True
 
 
 def uninstrument_ollama_module() -> None:
-    """Restore ollama.Client methods after uninstrument()."""
-    global _module_instrumented, _original_generate, _original_chat
-    with _module_lock:
-        if not _module_instrumented:
-            return
-        try:
-            import ollama
-        except ImportError:
-            return
-        client_cls = getattr(ollama, "Client", None)
-        if client_cls is None:
-            return
-        if _original_generate is not None:
-            client_cls.generate = _original_generate  # type: ignore[method-assign]
-            _original_generate = None
-        if _original_chat is not None:
-            client_cls.chat = _original_chat  # type: ignore[method-assign]
-            _original_chat = None
-        _module_instrumented = False
+    """Stop recording. ``vetch.uninstrument()`` takes the method hooks out."""
+    global _module_instrumented
+    _module_instrumented = False

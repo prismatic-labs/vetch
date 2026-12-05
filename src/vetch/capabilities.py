@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from vetch._streams import fail_open_metering
 from vetch.schema import CapabilityRef
 
 logger = logging.getLogger(__name__)
@@ -176,11 +177,11 @@ def _estimate_tool_json_tokens(tool_obj: Any, *, provider: str = "openai") -> in
         provider_key = provider.lower()
         if provider_key in ("anthropic", "google_genai", "vertexai", "ollama"):
             return max(1, len(payload) // 4)
-        from vetch.calculation import _get_tiktoken_encoding
+        from vetch.calculation import _get_tiktoken_encoding, count_encoded_tokens
 
         enc = _get_tiktoken_encoding("gpt-4o")
         if enc is not None:
-            return len(enc.encode(payload))
+            return count_encoded_tokens(enc, payload)
         return max(1, len(payload) // 4)
     except Exception:
         pass
@@ -504,6 +505,7 @@ def extract_openai_compat_tools_invoked(
     return extract_openai_tools_invoked(result)
 
 
+@fail_open_metering
 def stage_request_tools(provider: str, kwargs: Mapping[str, Any]) -> None:
     """Extract offered tools before stall reroute mutates kwargs."""
     from vetch.context import get_active_context

@@ -98,6 +98,8 @@ def vetch_estimate(
         )
     )
 
+    priced = billing_tier != "none"
+
     # Training context
     training_context = contextualize_footprint(carbon_g)
 
@@ -115,10 +117,10 @@ def vetch_estimate(
         "water_accounting_kind": water.accounting,
         "water_uncertainty_pct": water.uncertainty_pct,
         "water_warnings": list(water.warnings),
-        "cost_usd": round(total_cost, 6),
+        "cost_usd": round(total_cost, 6) if priced else None,
         "cost_breakdown": {
-            "input_usd": round(input_cost, 6),
-            "output_usd": round(output_cost, 6),
+            "input_usd": round(input_cost, 6) if priced else None,
+            "output_usd": round(output_cost, 6) if priced else None,
             "billing_tier": billing_tier,
         },
         "confidence": confidence,
@@ -205,11 +207,12 @@ def vetch_compare(
                 )
             )
 
-        cheapest = min(valid, key=lambda r: r.get("cost_usd", float("inf")))
+        priced = [r for r in valid if r.get("cost_usd") is not None]
+        cheapest = min(priced, key=lambda r: r["cost_usd"]) if priced else None
         greenest = min(valid, key=lambda r: r.get("carbon_g", float("inf")))
 
         for r in valid:
-            r["is_cheapest"] = r["model"] == cheapest["model"]
+            r["is_cheapest"] = cheapest is not None and r["model"] == cheapest["model"]
             r["is_greenest"] = r["model"] == greenest["model"]
 
     return {

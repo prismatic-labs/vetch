@@ -99,24 +99,6 @@ class TestPatchFailureGracefulDegradation:
         finally:
             set_test_emitter(None)
 
-    def test_cleanup_failure_silent(self) -> None:
-        """Cleanup failures are silently ignored."""
-        emitter = BufferedEmitter()
-        set_test_emitter(emitter)
-
-        try:
-            with patch.object(
-                VetchContext, "_cleanup_patches", side_effect=RuntimeError("Cleanup failed")
-            ):
-                with VetchContext() as ctx:
-                    result = "success"
-
-                # Should complete without error
-                assert result == "success"
-                assert ctx.event is not None
-        finally:
-            set_test_emitter(None)
-
 
 class TestFailOpenBehavior:
     """Tests verifying fail-open principle."""

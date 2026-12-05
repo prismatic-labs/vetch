@@ -480,7 +480,7 @@ vetch status
 vetch estimate --model llama3.2:3b --input-tokens 1000 --output-tokens 500
 
 # Compare with cloud equivalent
-vetch compare --models llama3.2:3b,gpt-4o-mini,claude-3-haiku --tokens 1000
+vetch compare --models llama3.2:3b,gpt-4o-mini,claude-3-haiku --input-tokens 1000
 ```
 
 **Example comparison output:**
@@ -613,9 +613,9 @@ Now that you're tracking local inference:
 
 1. **[Calibrate your models](#gpu-calibration-upgrade-to-tier-0-measurements)** - Upgrade from Tier 3 to Tier 0 accuracy
 2. **[Compare costs](README.md#cli-usage)** - Use `vetch compare` to quantify local vs. cloud savings
-3. **[Session aggregation](README.md#session-aggregation-agentic-ai)** - Track multi-step agentic workflows
-4. **[Green scheduling](README.md#green-signal-api)** - Run batch jobs when grid carbon is lowest
-5. **[OTLP export](README.md#otlp-export)** - Send metrics to Grafana/Datadog for dashboards
+3. **[Session aggregation](README.md#attribute-waste)** - Track multi-step agentic workflows
+4. **[Green scheduling](docs/region-config.md)** - Run batch jobs when grid carbon is lowest
+5. **[OTLP export](README.md#otlp-export-grafana-datadog)** - Send metrics to Grafana/Datadog for dashboards
 6. **[Energy methodology](src/vetch/METHODOLOGY.md)** - Understand estimate tiers and uncertainty
 
 ---

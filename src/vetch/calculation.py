@@ -549,6 +549,39 @@ def resolve_model_match(model: str) -> ModelMatch:
     return ModelMatch(model, False, "fallback")
 
 
+# Suffixes that name a snapshot or calling mode of the same model at the same list
+# price: dates (20250929, 2025-04-16, 0613, 06-05), revisions (001, v1:0), and
+# -latest / -preview / -thinking / -batch. (Vetch appends -thinking itself; the
+# batch discount is applied separately.)
+_SAME_PRICE_SUFFIX_RE = re.compile(
+    r"(?:[-@](?:\d{8}|\d{4}-\d{2}-\d{2}|\d{2}-\d{4}|\d{2}-\d{2}|\d{4}|\d{3}"
+    r"|v\d+(?::\d+)?|latest|preview|thinking|batch))+$"
+)
+
+
+def price_applies(model: str, match: ModelMatch) -> bool:
+    """Whether the matched registry row's list price is this model's price.
+
+    Energy can be proxied from a neighbouring model with a wider uncertainty. A
+    price cannot: gpt-5.5-pro shares a prefix with gpt-5 and costs 24 times as
+    much. So an exact or alias match is priced, a prefix match is priced only if
+    nothing but a snapshot suffix was dropped, and a family match never is.
+    """
+    if match.precision in ("exact", "alias"):
+        return True
+    if match.precision != "prefix" or not isinstance(model, str):
+        return False
+    _load_registry()
+    assert _ENERGY is not None
+    assert _ALIASES is not None
+    name = model.lower()
+    for form in (name, name.rsplit("/", 1)[-1]):
+        base = _SAME_PRICE_SUFFIX_RE.sub("", form)
+        if base != form and (base in _ENERGY or base in _ALIASES):
+            return True
+    return False
+
+
 def resolve_model(model: str) -> tuple[str, bool]:
     """Resolve a model name to a registry entry, handling aliases.
 
@@ -646,6 +679,9 @@ _TIKTOKEN_WARNING_ISSUED = False
 # Language doesn't change mid-response; sampling the first 500 chars is sufficient.
 _SCRIPT_SAMPLE_LIMIT = 500
 
+# Characters per token by script, keyed by the content type hint.
+_CHARS_PER_TOKEN = {"ja": 1.7, "cjk": 1.5, "en": 4.0}
+
 
 def _detect_content_type_hint(
     hiragana_katakana_chars: int,
@@ -713,6 +749,34 @@ def _get_tiktoken_encoding(model: str | None) -> Any:
             _TIKTOKEN_WARNING_ISSUED = True
         return None
 
+    except Exception as e:
+        # tiktoken downloads its vocabulary on first use, which fails on hosts
+        # without internet access. Stop trying for the rest of the process: each
+        # attempt would add a network timeout to a live stream.
+        _TIKTOKEN_AVAILABLE = False
+        logger.warning(
+            "tiktoken could not load its vocabulary (%s); token estimates for this "
+            "process use character counts instead.",
+            type(e).__name__,
+        )
+        return None
+
+
+def count_encoded_tokens(encoding: Any, text: str) -> int:
+    """Count tokens, treating special-token text such as ``<|endoftext|>`` as text.
+
+    By default ``encode`` raises ValueError when the text contains one, and a
+    model is free to write it.
+    """
+    return len(encoding.encode(text, disallowed_special=()))
+
+
+def estimate_tokens_from_chars(chars: int, content_type_hint: str = "en") -> int:
+    """Estimate tokens from a character count when no tokenizer is available."""
+    if chars <= 0:
+        return 0
+    return max(1, int(chars / _CHARS_PER_TOKEN.get(content_type_hint, 4.0)))
+
 
 def estimate_tokens(text: str | None, model: str | None = None) -> int:
     """Estimate token count from text.
@@ -734,7 +798,7 @@ def estimate_tokens(text: str | None, model: str | None = None) -> int:
     encoding = _get_tiktoken_encoding(model)
     if encoding is not None:
         try:
-            return len(encoding.encode(text))
+            return count_encoded_tokens(encoding, text)
         except Exception as e:
             logger.debug(f"tiktoken encoding failed: {e}, falling back to heuristic")
 
@@ -1664,6 +1728,7 @@ def calculate_cost(
     cache_read_tokens: int | None = None,
     cache_creation_tokens: int | None = None,
     cache_creation_1h_tokens: int | None = None,
+    prompt_tokens: int | None = None,
 ) -> tuple[float, float, float, float, float, str]:
     """Calculate estimated cost in USD with cache tier breakdown.
 
@@ -1684,6 +1749,9 @@ def calculate_cost(
             1-hour TTL, priced at the model's ``cache_creation_premium_1h``. The
             remaining (5-minute) writes use ``cache_creation_premium``. Defaults to
             None, which prices every write at the 5-minute premium (legacy behavior).
+        prompt_tokens: Full prompt length, which selects the long-context tier.
+            Defaults to ``input_tokens``. Pass it when the provider reports cache
+            writes separately from its input count, as Anthropic does.
 
     Returns:
         Tuple of (total_cost, input_cost, output_cost, cache_write_cost, cache_read_cost,
@@ -1702,11 +1770,12 @@ def calculate_cost(
         >>> calculate_cost(300000, 1000, "gemini-2.5-pro")
         (0.765, 0.75, 0.015, 0.0, 0.0, 'list')
     """
-    resolved_model, known = resolve_model(model)
+    match = resolve_model_match(model)
+    resolved_model = match.name
     _load_registry()
     assert _PRICING is not None
 
-    if known and resolved_model in _PRICING:
+    if match.known and resolved_model in _PRICING and price_applies(model, match):
         entry = _PRICING[resolved_model]
         rate_in = entry["usd_per_1k_input"]
         rate_out = entry["usd_per_1k_output"]
@@ -1719,7 +1788,8 @@ def calculate_cost(
         tier_multiplier_input = entry.get("tier_multiplier_input") or entry.get("tier_multiplier")
         tier_multiplier_output = entry.get("tier_multiplier_output") or entry.get("tier_multiplier")
     else:
-        # No pricing for unknown models
+        # No list price for this model. A billing tier of "none" marks the zeros
+        # as "no price known"; events report a null cost.
         return 0.0, 0.0, 0.0, 0.0, 0.0, "none"
 
     # Cache-aware cost calculation
@@ -1732,7 +1802,9 @@ def calculate_cost(
     # 2.0x vs 1.25x input). Fall back to the 5-minute premium when a model does
     # not distinguish the two tiers.
     cache_creation_premium_1h = entry.get("cache_creation_premium_1h", cache_creation_premium)
-    long_context = tier_threshold is not None and input_tokens > tier_threshold
+    if prompt_tokens is None:
+        prompt_tokens = input_tokens
+    long_context = tier_threshold is not None and prompt_tokens > tier_threshold
     input_tier_multiplier = (
         float(tier_multiplier_input) if long_context and tier_multiplier_input else 1.0
     )
@@ -1767,7 +1839,7 @@ def calculate_cost(
             rate_in,
             tier_threshold,
             tier_multiplier_input,
-            threshold_tokens=input_tokens,
+            threshold_tokens=prompt_tokens,
         )
         + cache_write_cost
         + cache_read_cost
@@ -1779,7 +1851,7 @@ def calculate_cost(
         rate_out,
         tier_threshold,
         tier_multiplier_output,
-        threshold_tokens=input_tokens,
+        threshold_tokens=prompt_tokens,
     )
 
     total_cost = cost_in + cost_out
@@ -1906,6 +1978,7 @@ def prepare_inference_metrics(
     wue_boundary: str | None = None,
     water_accounting_kind: str | None = None,
     wue_uncertainty_pct: float | None = None,
+    usage_estimation_method: str | None = None,
 ) -> InferenceMetrics:
     """Compute all energy/carbon/cost metrics for a single inference call.
 
@@ -1933,6 +2006,8 @@ def prepare_inference_metrics(
             remainder is priced at the 5-minute premium. None/0 keeps the legacy
             behavior of pricing all cache writes at the 5-minute premium.
         existing_warnings: Warnings accumulated earlier in the context lifecycle.
+        usage_estimation_method: Set when the provider wrapper already estimated
+            the output tokens in ``usage`` ("tiktoken" or "char_ratio").
 
     Returns:
         :class:`InferenceMetrics` with all computed values populated.
@@ -2030,6 +2105,9 @@ def prepare_inference_metrics(
         metrics.grid_ts = ts.isoformat().replace("+00:00", "Z")
 
     # 2. Token estimation fallback for streams without usage data
+    if usage_estimation_method is not None:
+        metrics.usage_estimated = True
+        metrics.usage_estimation_method = usage_estimation_method
     if (not usage or not usage.get("text")) and (
         accumulated_tik_tokens > 0 or accumulated_chars > 0
     ):
@@ -2045,13 +2123,10 @@ def prepare_inference_metrics(
             )
         else:
             # Tier 2: script-aware char ratio
-            if content_type_hint == "ja":
-                _ratio = 1.7
-            elif content_type_hint == "cjk":
-                _ratio = 1.5
-            else:
-                _ratio = 4.0
-            estimated_output_tokens = max(1, int(accumulated_chars / _ratio))
+            _ratio = _CHARS_PER_TOKEN.get(content_type_hint, 4.0)
+            estimated_output_tokens = estimate_tokens_from_chars(
+                accumulated_chars, content_type_hint
+            )
             estimated_input_tokens = estimated_output_tokens * 2
             metrics.usage_estimated = True
             metrics.usage_estimation_method = "char_ratio"
@@ -2116,9 +2191,18 @@ def prepare_inference_metrics(
             # cache reads disjoint from input (e.g. Anthropic) would otherwise have
             # their fresh-input cost zeroed out whenever cache_read >= input_tokens,
             # which is the norm for agentic traffic. The emitted usage is untouched.
-            billable_in_tokens = in_tokens
-            if provider in _CACHE_READ_DISJOINT_PROVIDERS and _cache_tokens > 0:
+            # calculate_cost prices cache WRITES separately, so they must not be in
+            # the input count it gets: Anthropic already leaves them out, OpenAI
+            # includes them. Either way they are part of the prompt: they are
+            # prefilled in full, so they carry full input energy, and they count
+            # towards long-context price tiers.
+            _write_tokens = _int_or_zero(cache_creation_tokens)
+            if provider in _CACHE_READ_DISJOINT_PROVIDERS:
                 billable_in_tokens = in_tokens + _cache_tokens
+                prompt_tokens = billable_in_tokens + _write_tokens
+            else:
+                billable_in_tokens = max(_cache_tokens, in_tokens - _write_tokens)
+                prompt_tokens = in_tokens
             # Resolve once and reuse for both the energy calc and the event field.
             match = resolve_model_match(model)
             # Record how the model name was resolved so downstream can flag
@@ -2132,7 +2216,7 @@ def prepare_inference_metrics(
                 metrics.energy_basis,
                 metrics.model_known,
             ) = calculate_energy(
-                billable_in_tokens,
+                prompt_tokens,
                 out_tokens,
                 model,
                 cast("dict[str, Any]", energy_override),
@@ -2191,7 +2275,7 @@ def prepare_inference_metrics(
             # Media units are passed so visual energy cancels symmetrically on both sides.
             if _cache_tokens > 0 and metrics.energy_wh is not None:
                 (baseline_energy_wh, *_) = calculate_energy(
-                    billable_in_tokens,
+                    prompt_tokens,
                     out_tokens,
                     model,
                     cast("dict[str, Any]", energy_override),
@@ -2279,7 +2363,22 @@ def prepare_inference_metrics(
                     cache_read_tokens=cache_read_tokens,
                     cache_creation_tokens=cache_creation_tokens,
                     cache_creation_1h_tokens=cache_creation_1h_tokens,
+                    prompt_tokens=prompt_tokens,
                 )
+                if metrics.billing_tier == "none":
+                    metrics.cost_usd = None
+                    metrics.cost_in_usd = None
+                    metrics.cost_out_usd = None
+                    metrics.warnings.append(
+                        f"No list price for model '{model}', so its cost is blank, not "
+                        "zero."
+                        + (
+                            f" The nearest registry entry, '{match.name}', may cost "
+                            "much more or less."
+                            if match.known
+                            else ""
+                        )
+                    )
 
             # Apply price multiplier
             if price_multiplier != 1.0 and metrics.cost_usd is not None:
@@ -2303,6 +2402,7 @@ def prepare_inference_metrics(
                     cache_read_tokens=0,
                     cache_creation_tokens=cache_creation_tokens,
                     cache_creation_1h_tokens=cache_creation_1h_tokens,
+                    prompt_tokens=prompt_tokens,
                 )
                 if uncached_cost is not None:
                     adjusted_uncached = uncached_cost * price_multiplier

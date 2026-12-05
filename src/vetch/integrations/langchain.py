@@ -23,6 +23,7 @@ import logging
 from collections import deque
 from typing import TYPE_CHECKING, Any, Protocol
 
+from vetch._instrumentation import CallCounter, counter_for_run
 from vetch.integrations._langchain_base import (
     BaseCallbackHandlerFallback,
     resolve_callback_handler_base,
@@ -30,38 +31,6 @@ from vetch.integrations._langchain_base import (
 from vetch.schema import CapabilityRef
 
 logger = logging.getLogger(__name__)
-
-_dual_path_warning_shown = False
-
-_PROVIDER_PATCH_MODULES = (
-    "vetch.providers.openai",
-    "vetch.providers.anthropic",
-    "vetch.providers.genai",
-    "vetch.providers.vertexai",
-)
-
-
-def _warn_if_double_instrumentation() -> None:
-    """Warn once when both LangChain callbacks and ``instrument()`` are active."""
-    global _dual_path_warning_shown
-    if _dual_path_warning_shown:
-        return
-    import importlib
-
-    for provider_mod in _PROVIDER_PATCH_MODULES:
-        try:
-            mod = importlib.import_module(provider_mod)
-            if getattr(mod, "_module_instrumented", False):
-                _dual_path_warning_shown = True
-                logger.warning(
-                    "VetchCallbackHandler is active while vetch.instrument() has patched "
-                    "an SDK module. Use the LangChain callback OR instrument() for a given "
-                    "provider, not both — otherwise each LLM call may emit duplicate events."
-                )
-                return
-        except Exception:
-            continue
-
 
 if TYPE_CHECKING:
     _CallbackHandlerBase = BaseCallbackHandlerFallback
@@ -82,6 +51,11 @@ class VetchCallbackHandler(_CallbackHandlerBase):
     Integrates with LangChain's callback system to automatically track
     all LLM calls in chains, agents, and LCEL pipelines.
 
+    With ``vetch.instrument()``, or inside ``vetch.wrap()``, Vetch already records
+    calls to the OpenAI, Anthropic and Google SDKs. The handler then leaves those
+    calls alone, so each call gets one event, and its totals cover only the calls
+    it recorded itself.
+
     Note:
         This handler wraps an already-completed LLM call, so ``latency_ms`` on
         events it emits reflects the wrap block (~0 ms), not the real LLM call.
@@ -93,6 +67,10 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         total_carbon_g: Cumulative carbon across all LLM calls (gCO2e)
         call_count: Number of LLM calls tracked
     """
+
+    # In async runs LangChain would call a sync handler in a copy of the context,
+    # where the call counter set at the start of a run is invisible to the call.
+    run_inline = True
 
     def __init__(
         self,
@@ -126,6 +104,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         self.events: deque[dict[str, Any]] = deque(maxlen=1000)  # Bounded to prevent OOM
         self._pending_tools_by_run: dict[str, list[CapabilityRef]] = {}
         self._pending_schema_tokens_by_run: dict[str, dict[str, int]] = {}
+        # Per run: the call counter and its value when the run started.
+        self._recorded_at_start: dict[str, tuple[CallCounter, int]] = {}
 
         # Try to import vetch (fail gracefully if not installed)
         try:
@@ -133,7 +113,6 @@ class VetchCallbackHandler(_CallbackHandlerBase):
 
             self._wrap = wrap
             self._vetch_available = True
-            _warn_if_double_instrumentation()
         except ImportError:
             logger.warning("Vetch not installed. VetchCallbackHandler will not track metrics.")
             self._vetch_available = False
@@ -143,6 +122,9 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         run_id = kwargs.get("run_id")
         if run_id is None:
             return
+        counter = counter_for_run()
+        counter.open_runs += 1
+        self._recorded_at_start[str(run_id)] = (counter, counter.calls)
         try:
             from vetch.capabilities import extract_langchain_tools_offered
 
@@ -184,6 +166,15 @@ class VetchCallbackHandler(_CallbackHandlerBase):
     ) -> None:
         """Capture tools bound for legacy LLM calls before the response arrives."""
         self._stash_tools_offered(**kwargs)
+
+    def _finish_run(self, **kwargs: Any) -> bool:
+        """Close a run. True if Vetch recorded its SDK call itself."""
+        started = self._recorded_at_start.pop(str(kwargs.get("run_id")), None)
+        if started is None:
+            return False
+        counter, calls_at_start = started
+        counter.open_runs -= 1
+        return counter.calls > calls_at_start
 
     @staticmethod
     def _um_get(um: Any, key: str) -> int:
@@ -254,6 +245,13 @@ class VetchCallbackHandler(_CallbackHandlerBase):
             # Extract LLM response metadata
             # LangChain's LLMResult has generations and llm_output
             if not response.generations:
+                return
+
+            # With vetch.instrument() or inside vetch.wrap(), Vetch has recorded
+            # the SDK call already, with its full usage. A second event would
+            # count the call twice.
+            if self._finish_run(**kwargs):
+                self._pop_pending_tools(**kwargs)
                 return
 
             extracted = self._extract_usage_and_model(response)
@@ -352,6 +350,7 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         # on_llm_end never fires (errored / cancelled runs).
         try:
             self._pop_pending_tools(**kwargs)
+            self._finish_run(**kwargs)
         except Exception:
             logger.debug("LangChain pending-tools cleanup failed", exc_info=True)
         # Log error but don't block
@@ -389,6 +388,7 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         self.events = deque(maxlen=1000)
         self._pending_tools_by_run.clear()
         self._pending_schema_tokens_by_run.clear()
+        self._recorded_at_start.clear()
 
     def get_summary(self) -> dict[str, Any]:
         """Get summary of aggregated metrics.

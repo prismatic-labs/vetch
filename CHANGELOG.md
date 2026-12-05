@@ -7,6 +7,124 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: following the docs recorded nothing
+
+`tests/test_first_use.py` now runs the README and Quickstart snippets as written,
+in a fresh process, against the real SDKs.
+
+- **`openai` 3.x** (August 2026) was refused, so nothing was recorded. Vetch now
+  records calls through any SDK version and warns once when a version is outside
+  the tested range (`openai` 1.x to 3.x, `anthropic` 0.18 to 2.x, `google-genai` up
+  to 3.x). `VETCH_FORCE_PATCH` is no longer needed. `vetch[openai]` no longer caps
+  the version.
+- **`wrap()` without `instrument()`** recorded no model, tokens or cost, for any
+  client, since 0.1.1. It now works on its own.
+- **Import order.** `instrument()` covered only clients created after it, from SDKs
+  imported before it, and calling it again did not help. The Quickstart's first
+  block recorded nothing. Vetch now hooks the SDKs' methods on their classes, so
+  clients that already exist are covered, and an SDK imported later is hooked when
+  it is imported. This also covers the module-level client
+  (`openai.chat.completions.create`).
+- **Vertex AI:** every `GenerativeModel` call raised `TypeError` once
+  `instrument()` had run.
+- **The README's headline example** never stopped a loop: the circuit breaker needs
+  a `Session`, which the example now has.
+- **`vetch audit`** reads local storage, which is off by default, and no guide said
+  so. The README, Quickstart and audit guide now call `vetch.configure_storage()`,
+  and `audit`, `report` and `savings` say how to turn it on when there is nothing
+  to read.
+- **The README's "hourly" budget** used the default per-request window.
+- **Documented commands that do not exist:** `vetch compare --tokens` and
+  `vetch registry lookup`. A test now parses every `vetch` command in the docs.
+- **LangChain:** with `instrument()` or inside `wrap()`, a call through
+  `VetchCallbackHandler` was recorded twice, by the SDK hook and by the handler.
+  The handler now leaves calls that Vetch records itself, so each gets one event.
+  Its own totals cover the calls only it can see.
+- `instrument()` no longer imports every installed SDK. `import vetch` plus
+  `instrument()` took about 670 ms with several SDKs installed, now about 40 ms.
+
+### Fixed: crashes in the host application
+
+Found by running the real OpenAI and Anthropic SDKs over a mock transport. CI had
+only tested mocked clients.
+
+- **OpenAI streaming.** Vetch asks for the final usage chunk, which has no
+  `choices`, and passed it on, so `chunk.choices[0]` raised `IndexError`. The chunk
+  is now hidden unless the caller asked for it. `stream_options=None` and
+  `client.chat.completions.stream()` raised `AttributeError`, and the caller's
+  `stream_options` dict was modified.
+- **Async clients.** The SDKs decorate `create`, which hid that it is async.
+  Streaming with `AsyncOpenAI` or `AsyncAnthropic` raised `TypeError`; other async
+  calls were recorded as model `unknown` with no tokens and no cost.
+- **tiktoken.** A stream crashed if the model wrote `<|endoftext|>` or another
+  special token, or if the host could not download the tokenizer.
+- **Wrapped streams** had no `close()` or `response`, and leaving `async with stream`
+  early never closed the connection.
+- **Anthropic, Vertex AI, Google GenAI, Ollama:** an error in Vetch's own metering
+  reached the caller after a successful call.
+- **`with_raw_response` with `stream=True`** returned an object without `parse()`.
+- **`vetch.uninstrument()`** left existing Anthropic clients unusable, and repeated
+  `instrument()` / `uninstrument()` could make new clients recurse forever (fixed for
+  OpenAI in 0.10.0, now for every provider).
+
+### Fixed: wrong or missing figures
+
+- **Several calls in one `wrap()`** produced one event, for the last call. Each call
+  now gets its own event.
+- **Prices were borrowed from other models.** A model missing from the registry was
+  billed at a neighbour's list price: GPT-6 Luna at 25 times its own, GPT-5.5 Pro at
+  1/24. See "Changed" below.
+- **Live grid data was fetched once and never refreshed**, and a value of any age
+  was labelled `live` after a restart.
+- **Cloud region names were sent to Electricity Maps**, which does not know them, so
+  they never got live data. They are now translated to zones. Regions without an
+  average of their own use their country's average, not the global one.
+- **A failing grid API** added up to 4.8 seconds to every call. It now costs one
+  timeout, then is left alone for five minutes.
+- **Anthropic cache writes** carried no energy and did not count towards
+  prompt-length price tiers. **OpenAI cache writes** were not read. The JS package
+  charged cache writes twice.
+- **`latency_ms` in `instrument()` mode** measured Vetch's own work (under 1 ms), not
+  the call. In `wrap()` it measured the whole block.
+- **Streams left with `break`** were not recorded. They are now, marked
+  `complete: false`.
+- **`STALL-001`, `RAG-001`, `EMPTY-001`** ignored OpenAI and Google reasoning tokens,
+  so `stall_action="kill"` could stop an agent that thinks long and answers briefly.
+- **JS `STALL-001`** fired on any five short answers. It now uses the Python rule.
+- **The timezone guess** put London on Frankfurt's grid all year.
+- **Budgets:** the early warning silenced the "exceeded" alert for a minute.
+- **Not metered before:** Anthropic `messages.stream()` and `messages.parse()`, OpenAI
+  `chat.completions.parse()`, and calls through `with_raw_response` or
+  `with_streaming_response`.
+- Anthropic streams that report usage more than once had their output tokens added
+  up. The counts are cumulative.
+- OpenAI streams did not separate reasoning tokens. The batch discount skipped the
+  cache components. Video calls were not marked `multimodal`.
+- A loop that swallows `StallDetected` exported the advisory once per refused call.
+
+### Changed
+
+- **`estimated_cost_usd` is `None` when the price is not known**, with
+  `billing_tier: "none"` and a warning. It used to be a neighbour's price, or 0.0 for
+  an unknown model. Code that formats or compares it must handle `None`. Dated
+  snapshots and `-latest` or `-preview` names keep their model's price.
+- **`wrap()` emits one event per call**, so a block with several calls now produces
+  several events. `ctx.event` is still the last one.
+
+### Added
+
+- `ctx.call_count`, `ctx.total_cost_usd`, `ctx.total_energy_wh`, `ctx.total_carbon_g`
+  and `ctx.unpriced_calls` on `wrap()`.
+- `unpriced_calls` on sessions, stats and budget details; `unpriced_requests` in
+  stored usage and `vetch report`.
+- `StallDetected.blocked_calls` and `Session.stall_blocked_calls`, with an error log at
+  10, 100, 1,000... refused calls.
+- 29 registry rows: current Claude, GPT-5.5 to 6.2 and Gemini models. Corrected
+  `gemini-2.5-flash`. Sources and check date are in
+  `src/vetch/registry/PROVENANCE.md`.
+- CI runs the real provider SDKs at both ends of the supported range, and the test
+  suite no longer writes to the developer's `~/.vetch`.
+
 ## [0.12.0] - 2026-09-08
 
 ### Added — calibration protocol v2

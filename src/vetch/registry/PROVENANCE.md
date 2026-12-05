@@ -167,6 +167,16 @@ be cross-validated against the direct-measurement sources below (ML.ENERGY, Sams
 TokenPowerBench); closed hosted-API models have no public power telemetry and stay
 inferred/Tier 3 by necessity.
 
+**v0.13.0 rows (verified 2026-12-04):** Claude Opus 4, 4.1, 5 and 5.5, Sonnet 5 and 5.5,
+Haiku 5.5, Fable and Mythos 5, 5.1 and 5.2 from platform.claude.com/docs/en/about-claude/pricing
+(API ids from the model deprecations page); GPT-5.5, 5.5 Pro, 6 (Astra, Sol, Luna), 6.1 (Sol,
+Terra) and 6.2 (Astra, Sol) from developers.openai.com/api/docs/pricing; Gemini 2.5 Flash-Lite,
+3.5 Flash-Lite, 3.8 Flash and 4 (Argon, Carbon, Neon, Hydrogen) from
+ai.google.dev/gemini-api/docs/pricing. `gemini-2.5-flash` was corrected to $0.30/$2.50 from
+cloud.google.com/vertex-ai/generative-ai/pricing, because the Gemini API page no longer lists it.
+Gemini 3.6 and 3.8 Flash carry the rate that applies from 2027-01-01: the registry has no dated
+prices, and until then Google charges half. Energy for all of them is a Tier-3 proxy.
+
 ## Model capability map (`model_capabilities.json`)
 
 **File:** `src/vetch/registry/model_capabilities.json`

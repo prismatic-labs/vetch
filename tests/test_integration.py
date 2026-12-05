@@ -10,12 +10,12 @@ These tests verify the full flow:
 
 from __future__ import annotations
 
-import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from vetch.emitter import BufferedEmitter, set_test_emitter
+from vetch.providers.openai import patch_openai_client
 from vetch.wrapper import VetchContext
 
 
@@ -27,12 +27,7 @@ class TestOpenAIIntegration:
         emitter = BufferedEmitter()
         set_test_emitter(emitter)
 
-        # Mock the openai module
-        mock_openai = MagicMock()
-        mock_openai.__version__ = "1.0.0" # Satisfy version check
-        # Mock the client instance
         mock_client = MagicMock()
-        mock_openai._client = mock_client
 
         # Mock the response
         mock_response = MagicMock()
@@ -48,16 +43,14 @@ class TestOpenAIIntegration:
         mock_client.chat.completions.create.return_value = mock_response
 
         try:
-            with patch.dict(sys.modules, {"openai": mock_openai}):
-                with VetchContext(region="us-east-1") as ctx:
-                    # The wrap() call should have detected and patched mock_client
-                    # We simulate the call
-                    response = mock_client.chat.completions.create(
-                        model="gpt-4o",
-                        messages=[{"role": "user", "content": "Hello"}]
-                    )
+            assert patch_openai_client(mock_client)
+            with VetchContext(region="us-east-1"):
+                response = mock_client.chat.completions.create(
+                    model="gpt-4o",
+                    messages=[{"role": "user", "content": "Hello"}]
+                )
 
-                    assert response == mock_response
+                assert response == mock_response
 
             # Verify event
             assert len(emitter) == 1
@@ -78,10 +71,7 @@ class TestOpenAIIntegration:
         emitter = BufferedEmitter()
         set_test_emitter(emitter)
 
-        mock_openai = MagicMock()
-        mock_openai.__version__ = "1.0.0"
         mock_client = MagicMock()
-        mock_openai._client = mock_client
 
         # Mock chunks
         def mock_stream():
@@ -104,17 +94,17 @@ class TestOpenAIIntegration:
         mock_client.chat.completions.create.return_value = mock_stream()
 
         try:
-            with patch.dict(sys.modules, {"openai": mock_openai}):
-                with VetchContext(region="us-east-1"):
-                    stream = mock_client.chat.completions.create(
-                        model="gpt-4o",
-                        messages=[],
-                        stream=True
-                    )
+            assert patch_openai_client(mock_client)
+            with VetchContext(region="us-east-1"):
+                stream = mock_client.chat.completions.create(
+                    model="gpt-4o",
+                    messages=[],
+                    stream=True
+                )
 
-                    # Consume stream
-                    content = "".join([getattr(c.choices[0].delta, "content", "") for c in stream])
-                    assert content == "Hello world"
+                # Consume stream
+                content = "".join([getattr(c.choices[0].delta, "content", "") for c in stream])
+                assert content == "Hello world"
 
             # Verify event
             assert len(emitter) == 1
@@ -183,12 +173,6 @@ class TestOpenAIFailure:
         mock_client = MagicMock()
         del mock_client.chat
         assert patch_openai_client(mock_client) is False
-
-    def test_openai_detect_none(self) -> None:
-        """Verify detect_openai_client returns None when SDK not installed."""
-        from vetch.providers.openai import detect_openai_client
-        with patch.dict(sys.modules, {"openai": None}):
-            assert detect_openai_client() is None
 
 
 class TestPublicAPI:

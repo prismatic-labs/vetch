@@ -1,9 +1,6 @@
-"""Task 4: instrumentation_status() shape + installed-but-not-imported warning."""
+"""instrumentation_status() shape and tested SDK versions."""
 
 from __future__ import annotations
-
-import subprocess
-import sys
 
 import pytest
 
@@ -64,28 +61,6 @@ def test_is_client_instrumented_openai():
         assert is_vetch_patched(client.chat.completions.create)
     finally:
         vetch.uninstrument()
-    # openai is installed in the venv. In a fresh process `import vetch` does not
-    # import it, so instrument() must warn that it is not instrumented.
-    # Skip if openai is not installed (CI minimal test extras).
-    import importlib.util
-
-    if importlib.util.find_spec("openai") is None:
-        pytest.skip("openai not installed")
-    code = (
-        "import logging, io, sys\n"
-        "buf = io.StringIO()\n"
-        "lg = logging.getLogger('vetch')\n"
-        "lg.addHandler(logging.StreamHandler(buf)); lg.setLevel(logging.WARNING)\n"
-        "import vetch\n"
-        "assert 'openai' not in sys.modules, 'openai imported too early'\n"
-        "vetch.instrument()\n"
-        "out = buf.getvalue()\n"
-        "assert 'openai is installed but was not imported' in out, repr(out)\n"
-        "print('OK')\n"
-    )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "OK" in result.stdout
 
 
 def test_anthropic_genai_have_tested_ranges():

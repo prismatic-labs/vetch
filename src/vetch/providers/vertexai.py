@@ -14,7 +14,8 @@ Privacy guarantee: We only read model, usage, and timing metadata.
 
 from __future__ import annotations
 
-import contextlib
+import functools
+import inspect
 import logging
 import re
 import threading
@@ -22,10 +23,23 @@ import weakref
 from typing import TYPE_CHECKING, Any, NamedTuple
 from weakref import WeakKeyDictionary
 
+from vetch._instrumentation import (
+    HookedOriginal,
+    hook_method,
+    is_metered,
+    original_of,
+    report_not_hooked,
+)
 from vetch._stall import apply_stall_action, looks_like_param_mismatch
-from vetch.context import get_active_context
+from vetch._streams import (
+    AsyncStreamMixin,
+    BaseStreamWrapper,
+    fail_open_metering,
+    patch_init,
+)
+from vetch.compat import get_vertexai_version, warn_if_untested
+from vetch.context import get_active_context, mark_call_start
 from vetch.providers._google_usage import build_google_usage
-from vetch.proxy import is_vetch_patched
 
 if TYPE_CHECKING:
     from vetch.schema import Usage
@@ -56,6 +70,11 @@ def _record_reroute_fallback(exc: Exception, original_model: str) -> None:
         ctx.warnings.append(message)
 
 
+def _bind(original: Any, model: Any) -> Any:
+    """The SDK's methods are stored unbound, so they need their model back."""
+    return functools.partial(original, model) if inspect.isfunction(original) else original
+
+
 class _WeakGenerateWrapper:
     """Wrapper for sync generate_content with weak reference.
 
@@ -75,9 +94,10 @@ class _WeakGenerateWrapper:
         model = self._model_ref()
         if model is None:
             raise RuntimeError("Model object was garbage collected")
+        mark_call_start()
 
         originals = self._originals_dict[model]
-        original = originals.generate
+        original = _bind(originals.generate, model)
         model_name = extract_model(model)
 
         # v0.4.0: Stall circuit breaker. Vertex AI binds the model name to
@@ -136,9 +156,10 @@ class _WeakGenerateAsyncWrapper:
         model = self._model_ref()
         if model is None:
             raise RuntimeError("Model object was garbage collected")
+        mark_call_start()
 
         originals = self._originals_dict[model]
-        original = originals.generate_async
+        original = _bind(originals.generate_async, model)
         model_name = extract_model(model)
 
         # v0.4.0: Stall circuit breaker.
@@ -259,6 +280,7 @@ def infer_vertex_region(model_obj: Any) -> str | None:
     return None
 
 
+@fail_open_metering
 def _after_generate(result: Any, model_obj: Any, *args: Any, **kwargs: Any) -> None:
     """Hook called after model.generate_content.
 
@@ -306,6 +328,7 @@ def _after_generate(result: Any, model_obj: Any, *args: Any, **kwargs: Any) -> N
             )
 
 
+@fail_open_metering
 def _on_generate_error(error: BaseException) -> None:
     """Hook called when model.generate_content fails."""
     from vetch.wrapper import auto_context_for_instrumented_call
@@ -323,7 +346,7 @@ def _on_generate_error(error: BaseException) -> None:
             )
 
 
-class StreamWrapper:
+class StreamWrapper(BaseStreamWrapper):
     """Wrapper for Vertex AI streaming responses.
 
     Counts characters without accumulating content.
@@ -343,84 +366,22 @@ class StreamWrapper:
             model_name: Model identifier for capture.
             region: GCP region for carbon grid lookup (optional).
         """
-        self._stream = stream
+        super().__init__(stream)
         self._model = model_name
         self._region = region
-        self._accumulated_chars = 0
         self._final_usage: Usage | None = None
-        self._complete = False
-        self._error = False
-        self._error_type: str | None = None
-        self._captured = False
-
-        # Tier 1: tiktoken buffered counting (~100-char buffer reduces encode() call frequency)
-        from vetch.calculation import _get_tiktoken_encoding
-
-        self._tiktoken_enc = _get_tiktoken_encoding(model_name)
-        self._tik_token_count = 0
-        self._tik_buffer = ""  # flushed every ~100 chars
-
-        # Tier 2: script-aware char counting (only first _SCRIPT_SAMPLE_LIMIT chars sampled)
-        self._hiragana_katakana_chars = 0  # \u3040-\u30ff
-        self._cjk_ideograph_chars = 0  # \u4e00-\u9fff
-        self._hangul_chars = 0  # \uac00-\ud7a3
-        self._script_sample_chars = 0  # chars seen during sampling window
-
-    def __iter__(self) -> StreamWrapper:
-        """Return self as iterator."""
-        return self
-
-    def __next__(self) -> Any:
-        """Get next chunk from stream."""
-        try:
-            chunk = next(self._stream)
-            self._process_chunk(chunk)
-            return chunk
-
-        except StopIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
+        self._init_text_meter(model_name)
 
     def _process_chunk(self, chunk: Any) -> None:
         """Process a single chunk to update counters."""
-        # Count characters from text content (not accumulate)
-        text = getattr(chunk, "text", None)
-        if text:
-            self._accumulated_chars += len(text)
-            if self._tiktoken_enc is not None:
-                # Tier 1: buffer chunks; encode when buffer reaches ~100 chars
-                self._tik_buffer += text
-                if len(self._tik_buffer) >= 100:
-                    self._tik_token_count += len(
-                        self._tiktoken_enc.encode(self._tik_buffer)
-                    )
-                    self._tik_buffer = ""
-            else:
-                # Tier 2: sample only the first _SCRIPT_SAMPLE_LIMIT chars
-                from vetch.calculation import _SCRIPT_SAMPLE_LIMIT
-
-                if self._script_sample_chars < _SCRIPT_SAMPLE_LIMIT:
-                    for ch in text:
-                        cp = ord(ch)
-                        if 0x3040 <= cp <= 0x30FF:
-                            self._hiragana_katakana_chars += 1
-                        elif 0x4E00 <= cp <= 0x9FFF:
-                            self._cjk_ideograph_chars += 1
-                        elif 0xAC00 <= cp <= 0xD7A3:
-                            self._hangul_chars += 1
-                    self._script_sample_chars += len(text)
-
-        # Check for usage in chunk
         usage_metadata = getattr(chunk, "usage_metadata", None)
         if usage_metadata:
             self._final_usage = build_google_usage(usage_metadata)
+
+        # Count characters from text content (not accumulate)
+        text = getattr(chunk, "text", None)
+        if text:
+            self._meter_text(text)
 
     def _capture_to_context(self) -> None:
         """Capture final metadata to active context (or create auto-context)."""
@@ -428,29 +389,16 @@ class StreamWrapper:
             return
         self._captured = True
 
-        from vetch.calculation import _detect_content_type_hint
         from vetch.wrapper import auto_context_for_instrumented_call
 
-        # Flush any remaining tiktoken buffer
-        if self._tiktoken_enc is not None and self._tik_buffer:
-            self._tik_token_count += len(self._tiktoken_enc.encode(self._tik_buffer))
-            self._tik_buffer = ""
+        self._flush_text_meter()
 
-        content_type_hint = (
-            "en"
-            if self._tiktoken_enc is not None
-            else _detect_content_type_hint(
-                self._hiragana_katakana_chars,
-                self._cjk_ideograph_chars,
-                self._hangul_chars,
-                self._script_sample_chars,
-            )
-        )
-
-        ctx = get_active_context()
-
-        if ctx is not None:
-            # Manual wrap() is active — capture to it; it emits on exit
+        # Uses the enclosing wrap() if there is one, otherwise an auto-context
+        # that emits as soon as this block ends.
+        with auto_context_for_instrumented_call("vertexai", region=self._region):
+            ctx = get_active_context()
+            if ctx is None:
+                return
             ctx.capture(
                 model=self._model,
                 provider="vertexai",
@@ -460,66 +408,14 @@ class StreamWrapper:
                 complete=self._complete,
                 error=self._error,
                 error_type=self._error_type,
+                warnings=self._stream_warnings(),
                 accumulated_tik_tokens=self._tik_token_count,
-                content_type_hint=content_type_hint,
+                content_type_hint=self._content_type_hint(),
             )
-            return
-
-        # Instrumented mode (no manual wrap()) — create auto-context at stream completion
-        with auto_context_for_instrumented_call("vertexai", region=self._region):
-            ctx = get_active_context()
-            if ctx is not None:
-                ctx.capture(
-                    model=self._model,
-                    provider="vertexai",
-                    usage=self._final_usage,
-                    is_stream=True,
-                    accumulated_chars=self._accumulated_chars,
-                    complete=self._complete,
-                    error=self._error,
-                    error_type=self._error_type,
-                    accumulated_tik_tokens=self._tik_token_count,
-                    content_type_hint=content_type_hint,
-                )
-        # auto-context exits here → event emitted
-
-    def __enter__(self) -> StreamWrapper:
-        """Support context manager protocol."""
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        """Clean up on context exit."""
-        if exc_type is not None:
-            self._error = True
-            self._error_type = exc_type.__name__
-        self._capture_to_context()
 
 
-class AsyncStreamWrapper(StreamWrapper):
+class AsyncStreamWrapper(AsyncStreamMixin, StreamWrapper):  # type: ignore[misc]
     """Async wrapper for Vertex AI streaming responses."""
-
-    def __aiter__(self) -> AsyncStreamWrapper:
-        return self
-
-    async def __anext__(self) -> Any:
-        try:
-            chunk = await self._stream.__anext__()
-            self._process_chunk(chunk)
-            return chunk
-        except StopAsyncIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
 
 
 def _wrapped_generate(original: Any, model_obj: Any) -> Any:
@@ -598,8 +494,30 @@ def _wrapped_generate_async(original: Any, model_obj: Any) -> Any:
     return wrapper
 
 
+def hook_methods(module_name: str, module: Any) -> None:
+    """Hook the model class in ``module`` (see ``vetch._instrumentation``)."""
+    model_cls = getattr(module, "GenerativeModel", None)
+    hook_method(
+        model_cls,
+        "generate_content",
+        lambda model, original: _WeakGenerateWrapper(
+            model, HookedOriginal(model, _ModelOriginals(original, None))  # type: ignore[arg-type]
+        ),
+    )
+    hook_method(
+        model_cls,
+        "generate_content_async",
+        lambda model, original: _WeakGenerateAsyncWrapper(
+            model, HookedOriginal(model, _ModelOriginals(None, original))  # type: ignore[arg-type]
+        ),
+    )
+
+
 def patch_vertexai_model(model: Any) -> bool:
     """Patch a Vertex AI GenerativeModel instance.
+
+    The fallback for a model whose class ``hook_methods`` did not find. Methods
+    that are recorded already are left alone.
 
     Thread-safe. Each model's original methods are stored separately.
 
@@ -607,66 +525,32 @@ def patch_vertexai_model(model: Any) -> bool:
         model: GenerativeModel instance.
 
     Returns:
-        True if patching succeeded, False otherwise.
+        True if the model's calls are recorded, False otherwise.
     """
     try:
-        # 1. Check version compatibility
-        from vetch.compat import get_vertexai_version
-        v_info = get_vertexai_version()
-        if v_info.installed and not v_info.tested:
-            logger.warning(
-                f"Vertex AI SDK version {v_info.version} is not tested with Vetch. "
-                "Patching may be unstable. Set VETCH_FORCE_PATCH=true to override."
-            )
-            import os
-            if os.environ.get("VETCH_FORCE_PATCH") != "true":
-                return False
-
-        # Thread-safe: check and patch atomically
         with _model_lock:
-            # Check if already patched
             generate = getattr(model, "generate_content", None)
             generate_async = getattr(model, "generate_content_async", None)
+            patch_sync = bool(generate) and not is_metered(generate)
+            patch_async = bool(generate_async) and not is_metered(generate_async)
+            if not patch_sync and not patch_async:
+                return True
 
-            if generate and is_vetch_patched(generate):
-                return True  # Already patched
-
-            # Store unbound functions to avoid circular reference
-            # Bound methods hold a reference to the object, preventing garbage collection
-            generate_unbound = None
-            if generate:
-                generate_unbound = (
-                    generate.__func__ if hasattr(generate, "__func__") else generate
-                )
-
-            generate_async_unbound = None
-            if generate_async:
-                generate_async_unbound = (
-                    generate_async.__func__
-                    if hasattr(generate_async, "__func__")
-                    else generate_async
-                )
-
-            _model_originals[model] = _ModelOriginals(
-                generate=generate_unbound,
-                generate_async=generate_async_unbound,
+            originals = _ModelOriginals(
+                generate=original_of(generate) if patch_sync else None,
+                generate_async=original_of(generate_async) if patch_async else None,
             )
-
-            # Patch sync method using weak reference wrapper to avoid GC cycles
-            if generate:
-                sync_wrapper = _WeakGenerateWrapper(model, _model_originals)
-                sync_wrapper.vetch_patched = True  # type: ignore[attr-defined]
-                sync_wrapper._vetch_original = generate_unbound  # type: ignore[attr-defined]
-                model.generate_content = sync_wrapper
-
-            # Patch async method if it exists using weak reference wrapper to avoid GC cycles
-            if generate_async:
-                async_wrapper = _WeakGenerateAsyncWrapper(model, _model_originals)
-                async_wrapper.vetch_patched = True  # type: ignore[attr-defined]
-                async_wrapper._vetch_original = generate_async_unbound  # type: ignore[attr-defined]
-                model.generate_content_async = async_wrapper
-
-        logger.debug("Vertex AI model patched successfully")
+            _model_originals[model] = originals
+            if patch_sync:
+                wrapper: Any = _WeakGenerateWrapper(model, _model_originals)
+                wrapper.vetch_patched = True
+                wrapper._vetch_original = originals.generate
+                model.generate_content = wrapper
+            if patch_async:
+                wrapper = _WeakGenerateAsyncWrapper(model, _model_originals)
+                wrapper.vetch_patched = True
+                wrapper._vetch_original = originals.generate_async
+                model.generate_content_async = wrapper
         return True
 
     except Exception as e:
@@ -716,29 +600,6 @@ def unpatch_vertexai_model(model: Any) -> bool:
         return False
 
 
-def detect_vertexai_model() -> Any | None:
-    """Detect if Vertex AI SDK is available.
-
-    Note: Unlike OpenAI, Vertex AI doesn't have a global client.
-    Users create model instances explicitly. This function just
-    checks if the SDK is importable.
-
-    Returns:
-        None (Vertex AI requires explicit model creation).
-    """
-    import sys
-    # Check for common Vertex AI entry points in sys.modules
-    if not any(m in sys.modules for m in ["google.cloud.aiplatform", "vertexai"]):
-        return None
-
-    try:
-        import google.generativeai  # noqa: F401
-
-        return None  # SDK available but no default model
-    except ImportError:
-        return None
-
-
 # Track if module is instrumented
 _module_instrumented = False
 
@@ -761,30 +622,23 @@ def instrument_vertexai_module() -> bool:
     if _module_instrumented:
         return True
 
-    # Check for Vertex AI modules
-    if not any(m in sys.modules for m in ["google.cloud.aiplatform", "vertexai"]):
+    # Not an import statement: see instrument_openai_module.
+    generative_models: Any = sys.modules.get("vertexai.generative_models")
+    if generative_models is None:
         return False
 
     try:
-        from vertexai.generative_models import GenerativeModel  # type: ignore[import-not-found]
+        GenerativeModel = generative_models.GenerativeModel  # noqa: N806
 
-        # Store original __init__ for later restoration
-        _original_generative_model_init = GenerativeModel.__init__
-
-        def patched_init(self: Any, *args: Any, **kwargs: Any) -> None:
-            _original_generative_model_init(self, *args, **kwargs)
-            # Auto-patch this model instance
-            with contextlib.suppress(Exception):
-                patch_vertexai_model(self)
-
-        GenerativeModel.__init__ = patched_init
+        _original_generative_model_init = patch_init(GenerativeModel, patch_vertexai_model)
 
         _module_instrumented = True
+        warn_if_untested(get_vertexai_version())
         logger.debug("Vertex AI module instrumented")
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to instrument Vertex AI module: {e}")
+        report_not_hooked("vertexai.generative_models", e)
         return False
 
 
@@ -808,7 +662,7 @@ def uninstrument_vertexai_module() -> bool:
         return True
 
     try:
-        from vertexai.generative_models import GenerativeModel
+        from vertexai.generative_models import GenerativeModel  # type: ignore[import-not-found]
 
         # Atomic: restore per-model methods first, then __init__
         with _model_lock:

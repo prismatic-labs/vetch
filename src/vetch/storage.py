@@ -387,6 +387,9 @@ def flush_storage(timeout: float | None = 5.0) -> None:
     Reads call this automatically so reports remain deterministic even though
     writes are asynchronous.
     """
+    from vetch._streams import drain_abandoned_streams
+
+    drain_abandoned_streams()
     writer_queue = _write_queue
     writer = _writer_thread
     if writer_queue is None:
@@ -410,6 +413,9 @@ def shutdown_storage() -> None:
     """Flush queued events and stop the background writer."""
     global _write_queue, _writer_thread
 
+    from vetch._streams import drain_abandoned_streams
+
+    drain_abandoned_streams()
     writer_queue = _write_queue
     writer = _writer_thread
     if writer_queue is not None and writer is not None and writer.is_alive():
@@ -646,6 +652,8 @@ class UsageSummary:
         self.total_energy_wh = 0.0
         self.total_carbon_g = 0.0
         self.total_cost_usd = 0.0
+        # Requests to models with no known price; total_cost_usd omits them.
+        self.unpriced_requests = 0
         self.total_cache_cost_saving_usd = 0.0
         self.total_cache_energy_saving_wh = 0.0
         self.total_cache_carbon_saving_g = 0.0
@@ -666,6 +674,7 @@ class UsageSummary:
                 "energy_wh": self.total_energy_wh,
                 "carbon_g": self.total_carbon_g,
                 "cost_usd": self.total_cost_usd,
+                "unpriced_requests": self.unpriced_requests,
                 "cache_cost_saving_usd": self.total_cache_cost_saving_usd,
                 "cache_energy_saving_wh": self.total_cache_energy_saving_wh,
                 "cache_carbon_saving_g": self.total_cache_carbon_saving_g,
@@ -728,6 +737,8 @@ def query_usage(
                 COALESCE(SUM(energy_wh), 0.0) as total_energy_wh,
                 COALESCE(SUM(carbon_g), 0.0) as total_carbon_g,
                 COALESCE(SUM(cost_usd), 0.0) as total_cost_usd,
+                COALESCE(SUM(cost_usd IS NULL AND input_tokens + output_tokens > 0), 0)
+                    as unpriced_requests,
                 COALESCE(SUM(cache_cost_saving_usd), 0.0) as total_cache_cost_saving_usd,
                 COALESCE(SUM(cache_energy_saving_wh), 0.0) as total_cache_energy_saving_wh,
                 COALESCE(SUM(cache_carbon_saving_g), 0.0) as total_cache_carbon_saving_g
@@ -755,6 +766,7 @@ def query_usage(
             summary.total_energy_wh = totals_row['total_energy_wh']
             summary.total_carbon_g = totals_row['total_carbon_g']
             summary.total_cost_usd = totals_row['total_cost_usd']
+            summary.unpriced_requests = totals_row['unpriced_requests']
             summary.total_cache_cost_saving_usd = totals_row['total_cache_cost_saving_usd']
             summary.total_cache_energy_saving_wh = totals_row['total_cache_energy_saving_wh']
             summary.total_cache_carbon_saving_g = totals_row['total_cache_carbon_saving_g']

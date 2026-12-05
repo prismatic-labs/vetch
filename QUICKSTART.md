@@ -16,6 +16,9 @@ import vetch
 # Call at the top of your entry point. Instruments all LLM clients automatically.
 vetch.instrument(region="us-east-1", tags={"service": "chat-api"})
 
+# Optional: keep call metadata (never prompts) in ~/.vetch/usage.db, for `vetch audit`.
+vetch.configure_storage()
+
 # Now use any LLM client normally — no other changes needed.
 import openai
 client = openai.OpenAI()
@@ -32,7 +35,7 @@ Non-blocking and fail-open — if Vetch fails for any reason, your LLM calls con
 
 ## Detect Waste
 
-After letting Vetch observe real traffic, run the audit:
+After letting Vetch observe real traffic, run the audit. It reads the calls kept by `vetch.configure_storage()`:
 
 ```bash
 vetch audit              # last 7 days of stored metadata
@@ -145,6 +148,20 @@ async with awrap(region="us-east-1", tags={"feature": "search"}) as ctx:
     )
 ```
 
+## Several Calls in One Block
+
+Each call gets its own event, and the context adds them up:
+
+```python
+with vetch.wrap(tags={"feature": "summarize"}) as ctx:
+    for chunk in chunks:
+        client.chat.completions.create(...)
+
+print(ctx.call_count, ctx.total_cost_usd, ctx.total_energy_wh)
+print(ctx.event["model"])     # the last call
+print(ctx.unpriced_calls)     # calls the cost leaves out, because their price is unknown
+```
+
 ## Configure Output
 
 ```bash
@@ -155,11 +172,11 @@ export VETCH_DISABLED=true           # Disable entirely
 
 ## Next Steps
 
-1. **[Audit report](README.md#inference-waste-audit)** — full stored-event audit with filtering
-2. **[Budget alerts](README.md#budget-alerts)** — cost/energy/carbon thresholds per session
-3. **[Session aggregation](README.md#session-aggregation-agentic-ai)** — track agentic workflows end-to-end
-4. **[OTLP export](README.md#otlp-export)** — send to Datadog, Grafana, Honeycomb
-5. **[Energy methodology](src/vetch/METHODOLOGY.md)** — uncertainty tiers and provenance
+1. **[Audit report](README.md#prove-savings-the-7-day-audit)**: full stored-event audit with filtering
+2. **[Budget alerts](README.md#budget-alerts)**: cost/energy/carbon thresholds per session
+3. **[Session aggregation](README.md#attribute-waste)**: track agentic workflows end-to-end
+4. **[OTLP export](README.md#otlp-export-grafana-datadog)**: send to Datadog, Grafana, Honeycomb
+5. **[Energy methodology](src/vetch/METHODOLOGY.md)**: uncertainty tiers and provenance
 
 ---
 

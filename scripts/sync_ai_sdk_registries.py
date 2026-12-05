@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parent.parent
 PY_REGISTRY = REPO / "src" / "vetch" / "registry"
 TS_REGISTRY = REPO / "packages" / "vetch-ai-sdk" / "src" / "registry"
 FILES = ("energy.json", "pricing.json", "aliases.json", "wue.json", "model_capabilities.json")
-SENSING = ("global_averages.json",)
+SENSING = ("global_averages.json", "region_zones.json")
 
 
 def _sha(path: Path) -> str:
@@ -37,10 +37,11 @@ def main() -> int:
                 f"packages/vetch-ai-sdk/src/registry/{name})"
             )
 
-    py_sensing = REPO / "src" / "vetch" / "sensing" / "global_averages.json"
-    ts_sensing = REPO / "packages" / "vetch-ai-sdk" / "src" / "sensing" / "global_averages.json"
-    if _normalize_json(py_sensing) != _normalize_json(ts_sensing):
-        errors.append("global_averages.json: content drift")
+    for name in SENSING:
+        py_sensing = REPO / "src" / "vetch" / "sensing" / name
+        ts_sensing = REPO / "packages" / "vetch-ai-sdk" / "src" / "sensing" / name
+        if not ts_sensing.exists() or _normalize_json(py_sensing) != _normalize_json(ts_sensing):
+            errors.append(f"{name}: content drift (run: python scripts/sync_js_registry.py --fix)")
 
     if errors:
         print("AI SDK registry sync check FAILED:", file=sys.stderr)

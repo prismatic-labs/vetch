@@ -44,6 +44,18 @@ class _RecentCall(NamedTuple):
     complete: bool = True
     is_reasoning_model: bool = False
     has_reasoning_tokens: bool = False
+    reasoning_tokens: int = 0
+
+    @property
+    def generated_tokens(self) -> int:
+        """Everything the model decoded: visible output plus reasoning.
+
+        OpenAI and Google report reasoning apart from visible output; Anthropic
+        includes thinking in its output count. Detectors that ask "did this call
+        do any work?" must use this, or a model that thinks for 3,000 tokens and
+        answers "ok" looks stalled on one provider and healthy on another.
+        """
+        return self.output_tokens + self.reasoning_tokens
 
 
 def _count_trailing_errors(calls: Sequence[_RecentCall]) -> int:
@@ -64,6 +76,7 @@ class SessionStats:
     total_requests: int = 0
     total_input_tokens: int = 0
     total_output_tokens: int = 0
+    total_reasoning_tokens: int = 0
     total_energy_wh: float = 0.0
     total_carbon_g: float = 0.0
     total_water_ml: float | None = None
@@ -74,6 +87,8 @@ class SessionStats:
         default_factory=lambda: defaultdict(float)
     )
     total_cost_usd: float = 0.0
+    # Calls whose model has no known price: total_cost_usd leaves them out.
+    unpriced_calls: int = 0
     total_effective_input_usd: float = 0.0
     total_billable_input_tokens: int = 0
 
@@ -167,6 +182,12 @@ class SessionStats:
             _fire_advisory_hooks(self)
 
     def _update_locked(self, event: Mapping[str, Any]) -> None:
+        from vetch.schema import (
+            event_confidence_class,
+            is_unpriced,
+            meets_event_min_confidence,
+        )
+
         self.total_requests += 1
 
         usage = event.get("usage", {}) or {}
@@ -205,22 +226,25 @@ class SessionStats:
             except Exception:
                 pass
         reasoning_usage = (usage.get("reasoning") or {}) if isinstance(usage, dict) else {}
+        reasoning_tokens = 0
         if isinstance(reasoning_usage, dict):
-            has_reasoning_tokens = int(reasoning_usage.get("output_tokens") or 0) > 0
+            reasoning_tokens = int(reasoning_usage.get("output_tokens") or 0)
+            has_reasoning_tokens = reasoning_tokens > 0
 
         self.total_input_tokens += in_tok
         self.total_output_tokens += out_tok
+        self.total_reasoning_tokens += reasoning_tokens
         call_energy = event.get("estimated_energy_wh") or 0.0
         call_carbon = event.get("estimated_carbon_g") or 0.0
         self.total_energy_wh += call_energy
         self.total_carbon_g += call_carbon
         self.total_cost_usd += call_cost
+        if is_unpriced(event):
+            self.unpriced_calls += 1
 
         # Confidence roll-up: floor of registry model_match and calibration_match
         # (see schema.event_confidence_class) so a reused/proxy calibration cannot
         # hide behind an exact registry hit in aggregates.
-        from vetch.schema import event_confidence_class, meets_event_min_confidence
-
         conf = event_confidence_class(event)
         self.confidence_counts[conf] += 1
         self.confidence_energy_wh[conf] += call_energy
@@ -306,6 +330,7 @@ class SessionStats:
                 complete,
                 is_reasoning_model,
                 has_reasoning_tokens,
+                reasoning_tokens,
             ),
         )
 
@@ -558,10 +583,11 @@ class SessionStats:
 
     def _compute_summary(self) -> dict[str, Any]:
         # If output is 0 but input exists, ratio is effectively infinite (input)
-        if self.total_output_tokens == 0:
+        generated = self.total_output_tokens + self.total_reasoning_tokens
+        if generated == 0:
             ratio = float(self.total_input_tokens) if self.total_input_tokens > 0 else 0.0
         else:
-            ratio = self.total_input_tokens / self.total_output_tokens
+            ratio = self.total_input_tokens / generated
 
         # Stall detection metrics — snapshot the deque under the lock to avoid
         # RuntimeError from concurrent mutation during iteration.
@@ -582,14 +608,14 @@ class SessionStats:
             )
         )
         recent_low_count = sum(
-            1 for c in recent if c.output_tokens <= stall_low_output_threshold
+            1 for c in recent if c.generated_tokens <= stall_low_output_threshold
         )
         recent_low_fraction = recent_low_count / window_size if window_size else 0.0
 
         # Wasted cost: sum of per-call costs for low-output calls only
         stalled_cost = sum(
             c.cost_usd for c in recent
-            if c.output_tokens <= stall_low_output_threshold
+            if c.generated_tokens <= stall_low_output_threshold
         )
 
         # Input similarity: fraction of recent calls sharing the most
@@ -622,7 +648,7 @@ class SessionStats:
         empty_visible_output_count = sum(
             1 for c in calls_with_visible_counts
             if (
-                c.output_tokens >= EMPTY_VISIBLE_OUTPUT_TOKEN_THRESHOLD
+                c.generated_tokens >= EMPTY_VISIBLE_OUTPUT_TOKEN_THRESHOLD
                 and (c.visible_output_chars or 0) <= 2
                 and c.finish_reason not in {"tool_calls", "tool_use"}
             )
@@ -638,7 +664,7 @@ class SessionStats:
         ]
         output_cap_hit_count = sum(
             1 for c in calls_with_requested_caps
-            if c.output_tokens >= (c.requested_max_tokens or 0)
+            if c.generated_tokens >= (c.requested_max_tokens or 0)
         )
         output_cap_window = len(calls_with_requested_caps)
         output_cap_hit_fraction = (
@@ -661,6 +687,8 @@ class SessionStats:
             "total_requests": self.total_requests,
             "total_input_tokens": self.total_input_tokens,
             "total_output_tokens": self.total_output_tokens,
+            "total_reasoning_tokens": self.total_reasoning_tokens,
+            "unpriced_calls": self.unpriced_calls,
             "total_water_ml": self.total_water_ml,
             "water_attributed_calls": self.water_attributed_calls,
             "water_unattributed_calls": self.water_unattributed_calls,
@@ -672,6 +700,9 @@ class SessionStats:
             "confidence": self._confidence_summary(),
             **self._capability_summary(),
             "recent_avg_output_tokens": recent_avg,
+            "recent_avg_generated_tokens": (
+                sum(c.generated_tokens for c in recent) / window_size if window_size else 0.0
+            ),
             "recent_output_token_cv": round(recent_output_cv, 4),
             "recent_low_output_threshold": stall_low_output_threshold,
             "recent_low_output_count": recent_low_count,
@@ -776,6 +807,9 @@ def _reset_advisory_hooks() -> None:
 
 
 def get_session_stats() -> SessionStats:
+    from vetch._streams import drain_abandoned_streams
+
+    drain_abandoned_streams()
     return _session_stats
 
 

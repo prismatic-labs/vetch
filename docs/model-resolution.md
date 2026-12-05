@@ -4,6 +4,8 @@ Vetch prices and estimates energy for a model by looking it up in a registry. Mo
 
 Every event carries a `model_match` field with the rung that matched. Read it before you trust the number: an `exact` match is the model's own data, while a `family` match is a proxy that borrows a similar model's coefficients.
 
+**Energy can be borrowed. A price cannot.** A neighbouring model's energy is a usable estimate with a wide uncertainty, but its price may be 25 times off. So `estimated_cost_usd` is filled in only for `exact` and `alias` matches, and for `prefix` matches where nothing but a date or a suffix such as `-latest` was dropped. Otherwise it is `None`, with `billing_tier: "none"` and a warning, and totals report the call under `unpriced_calls`.
+
 ## The resolution ladder
 
 `resolve_model_match()` walks these rungs in order and stops at the first hit. Matching is case-insensitive; registry keys are stored lowercase.
@@ -38,7 +40,7 @@ If prefix shortening finds nothing, Vetch infers the provider family from the na
 - Names containing `pro`, `ultra`, `opus`, `max`, or `large`, or a parameter size at or above 30B, map to the **large** representative.
 - Anything ambiguous biases to **large**.
 
-The bias to the larger sibling is intentional: an unknown model should never silently *undercount* energy or cost. A family match is Tier 3, and it only succeeds if the representative row is actually present in the loaded registry. If the registry failed to load, Vetch declines to claim a proxy is known and falls through to `fallback`.
+The bias to the larger sibling is intentional: an unknown model should never silently *undercount* energy. A family match is Tier 3, has no price, and it only succeeds if the representative row is actually present in the loaded registry. If the registry failed to load, Vetch declines to claim a proxy is known and falls through to `fallback`.
 
 > The exact hint sets and size thresholds live in `_FAMILY_LARGE_HINTS`, `_FAMILY_SMALL_HINTS`, and the classification logic in [../src/vetch/calculation.py](../src/vetch/calculation.py) (`_classify_family_subtier`). The values above are current at the time of writing; that module is the source of truth if they ever diverge.
 
@@ -63,11 +65,11 @@ If a new model resolves to `prefix`, `family`, or `fallback` and you want a real
 To see how a specific name resolves and what data backs it:
 
 ```bash
-vetch registry lookup <model>      # energy + pricing rows for a model
+vetch estimate --model <model>     # tier, basis and price for one model
 vetch methodology                  # per-model tier and provenance for the whole registry
 ```
 
-The MCP server exposes the same lookup as `vetch_registry_lookup` (see [mcp.md](mcp.md)).
+The MCP server returns the raw energy and pricing rows with `vetch_registry_lookup` (see [mcp.md](mcp.md)).
 
 ## Related
 

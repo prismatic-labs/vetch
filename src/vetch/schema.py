@@ -84,6 +84,17 @@ def calibration_confidence_class(
     return "none"
 
 
+def is_unpriced(event: Mapping[str, Any]) -> bool:
+    """True if the event used tokens but its model has no known price.
+
+    ``estimated_cost_usd`` is null for these. It is also null for a call that
+    failed before using any tokens, which costs nothing and is not "unpriced".
+    """
+    return event.get("estimated_cost_usd") is None and bool(
+        (event.get("usage") or {}).get("text")
+    )
+
+
 def event_confidence_class(event: Mapping[str, Any]) -> ConfidenceClass:
     """Combined honesty for an event: min(registry match, calibration match).
 

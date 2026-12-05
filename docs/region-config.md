@@ -6,7 +6,7 @@ Region determines carbon intensity and whether water is available. Cost and ener
 
 ## What a region string should be
 
-Use an [Electricity Maps zone identifier](https://app.electricitymaps.com/map). These line up with the region names cloud providers already use, so in most deployments you can pass the value you already have:
+Pass the region name your cloud provider uses, or an [Electricity Maps zone](https://api.electricitymaps.com/v3/zones) such as `DE` or `US-CAL-CISO`:
 
 ```python
 vetch.instrument(region="us-east-1")   # AWS-style
@@ -14,7 +14,7 @@ vetch.instrument(region="eastus")      # Azure-style
 vetch.instrument(region="europe-west4") # GCP-style
 ```
 
-Matching is best-effort. If a zone is not recognized, Vetch falls back to a default intensity and marks the event so you can see the estimate was blind rather than measured (see `signal_quality` below).
+Electricity Maps does not accept cloud region names, so Vetch translates them to zones first. The table is [region_zones.json](../src/vetch/sensing/region_zones.json). A region that is not in it gets a default intensity, never a live one: Vetch logs this once, and the event is marked `blind` (see `signal_quality` below). Pass the zone itself to get live data there.
 
 ## Which providers expose a real region
 
@@ -46,13 +46,13 @@ If you never pass `region`, Vetch resolves one in this order and stops at the fi
 3. **Cloud provider environment variables**, checked in order: `AWS_REGION`, `AWS_DEFAULT_REGION`, `GOOGLE_CLOUD_REGION`, `AZURE_REGION`.
 4. **Timezone heuristic:** a coarse guess from the host's UTC offset.
 
-The timezone heuristic is a last resort with roughly 30% accuracy, and it maps only a handful of offsets:
+The timezone heuristic is a last resort with roughly 30% accuracy, and it maps only a handful of offsets. It uses standard time, so the answer does not change with summer time:
 
-| UTC offset | Inferred region |
+| UTC offset (standard time) | Inferred region |
 |------------|-----------------|
 | 0 | `eu-west-2` (London) |
 | +1 to +3 | `eu-central-1` (Europe) |
-| −4 to −5 | `us-east-1` (US East) |
+| −4 to −6 | `us-east-1` (US East and Central) |
 | −7 to −8 | `us-west-2` (US West) |
 | +8 to +9 | `asia-northeast-1` (Tokyo/Seoul) |
 
@@ -74,6 +74,8 @@ Every event carries a `signal_quality` field so you can tell how fresh the grid 
 | `delayed` | Grid data 5–30 minutes old |
 | `blind` | Grid data older than 30 minutes, or the grid API failed and Vetch fell back to average intensity |
 | `unknown` | Region could not be determined, or data age is unknown |
+
+Values are refreshed after five minutes. If a refresh fails, Vetch keeps using the last value for up to a day, labelled with its real age, and then falls back to the annual average. It also leaves the API alone for five minutes after a failure, so an outage adds one timeout (about 1.5 seconds) and not one per call.
 
 `blind` and `unknown` are not errors. Vetch is fail-open, so a grid outage never blocks your LLM call. They signal that the carbon number on those events is coarser than usual.
 

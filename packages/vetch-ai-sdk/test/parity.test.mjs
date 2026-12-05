@@ -184,7 +184,7 @@ describe("schema v2 calculation parity", () => {
     expect(event.energy_source).toBe("fallback");
     expect(event.billing_tier).toBe("none");
     expect(event.estimated_energy_wh).toBeGreaterThan(0);
-    expect(event.estimated_cost_usd).toBe(0);
+    expect(event.estimated_cost_usd).toBeNull();
     expect(event.vetch_warnings.some((warning) => warning.includes("not in registry"))).toBe(true);
   });
 
@@ -476,29 +476,37 @@ function makeEvent(overrides = {}) {
 }
 
 describe("session advisories", () => {
-  it("STALL-001 fires when last 5 non-error calls have ≤5 output tokens", () => {
-    const events = Array.from({ length: 5 }, () =>
-      makeEvent({ usage: { text: { input_tokens: 100, output_tokens: 2, total_tokens: 102 } } }),
+  // Same cases as tests/test_advisory.py::TestStallDetection.
+  const quietCalls = (n, inputTokens = () => 100, usage = {}) =>
+    Array.from({ length: n }, (_, i) =>
+      makeEvent({
+        usage: {
+          text: { input_tokens: inputTokens(i), output_tokens: 2, total_tokens: inputTokens(i) + 2 },
+          ...usage,
+        },
+      }),
     );
-    const last = events.at(-1);
-    const codes = detectAdvisories(last, events).map((a) => a.code);
-    expect(codes).toContain("STALL-001");
+  const codesFor = (events) => detectAdvisories(events.at(-1), events).map((a) => a.code);
+
+  it("STALL-001 fires when more than 10 calls repeat one prompt with almost no output", () => {
+    expect(codesFor(quietCalls(11))).toContain("STALL-001");
+  });
+
+  it("STALL-001 does not fire on a short classifier route with varied inputs", () => {
+    expect(codesFor(quietCalls(20, (i) => 100 + i * 37))).not.toContain("STALL-001");
+  });
+
+  it("STALL-001 does not fire when the output was reasoning", () => {
+    const reasoning = { reasoning: { input_tokens: 0, output_tokens: 3000, total_tokens: 3000 } };
+    expect(codesFor(quietCalls(20, () => 100, reasoning))).not.toContain("STALL-001");
   });
 
   it("STALL-001 does not fire when output is normal", () => {
-    const events = Array.from({ length: 5 }, () => makeEvent());
-    const last = events.at(-1);
-    const codes = detectAdvisories(last, events).map((a) => a.code);
-    expect(codes).not.toContain("STALL-001");
+    expect(codesFor(Array.from({ length: 20 }, () => makeEvent()))).not.toContain("STALL-001");
   });
 
-  it("STALL-001 does not fire with fewer than 5 non-error events", () => {
-    const events = Array.from({ length: 3 }, () =>
-      makeEvent({ usage: { text: { input_tokens: 100, output_tokens: 1, total_tokens: 101 } } }),
-    );
-    const last = events.at(-1);
-    const codes = detectAdvisories(last, events).map((a) => a.code);
-    expect(codes).not.toContain("STALL-001");
+  it("STALL-001 does not fire with 10 calls or fewer", () => {
+    expect(codesFor(quietCalls(10))).not.toContain("STALL-001");
   });
 
   it("CACHE-001 fires when >50% of recent events share the same input token count", () => {

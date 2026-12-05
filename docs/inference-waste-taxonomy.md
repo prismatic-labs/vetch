@@ -21,7 +21,7 @@ For a full explanation of how calls are intercepted and how detection signals ar
 
 **Signal:**
 - Rolling window of the last 20 calls
-- ≥80% of calls in the window produce fewer than 5 output tokens
+- ≥80% of calls in the window generate 5 tokens or fewer, counting hidden reasoning as well as visible output
 - ≥50% of calls in the window share the same input token count (input similarity)
 - Advisory only fires after ≥10 total calls (to avoid false positives on fresh sessions)
 
@@ -87,7 +87,7 @@ vetch.set_stall_action("reroute", fallback_model="gpt-4o-mini")
 **Definition:** The average input-to-output token ratio is excessively high, suggesting the retrieval pipeline is stuffing large amounts of context that produces little useful output.
 
 **Signal:**
-- Average input:output ratio > 50:1 across the session
+- Average input:output ratio > 50:1 across the session, where output includes hidden reasoning
 
 **Severity:** `INFO`
 

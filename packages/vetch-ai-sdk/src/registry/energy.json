@@ -93,6 +93,24 @@
     "tier": 1,
     "total_params_b": 70
   },
+  "claude-fable-5": {
+    "basis": "Estimated proxy, not a measurement. Claude Fable 5. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
+  "claude-fable-5-1": {
+    "basis": "Estimated proxy, not a measurement. Claude Fable 5.1. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
+  "claude-fable-5-2": {
+    "basis": "Estimated proxy, not a measurement. Claude Fable 5.2. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
   "claude-haiku-4-5": {
     "active_params_b": 20,
     "architecture": "dense",
@@ -102,6 +120,42 @@
     "total_params_b": 20,
     "wh_per_1k_input": 0.035,
     "wh_per_1k_output": 0.105
+  },
+  "claude-haiku-5-5": {
+    "basis": "Estimated proxy, not a measurement. Claude Haiku 5.5. No published energy figures or Jegham measurement. Proxied from claude-haiku-4-5 (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.035,
+    "wh_per_1k_output": 0.105
+  },
+  "claude-mythos-5": {
+    "basis": "Estimated proxy, not a measurement. Claude Mythos 5. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
+  "claude-mythos-5-1": {
+    "basis": "Estimated proxy, not a measurement. Claude Mythos 5.1. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
+  "claude-mythos-5-2": {
+    "basis": "Estimated proxy, not a measurement. Claude Mythos 5.2. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
+  "claude-opus-4": {
+    "basis": "Estimated proxy, not a measurement. Claude Opus 4. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
+  "claude-opus-4-1": {
+    "basis": "Estimated proxy, not a measurement. Claude Opus 4.1. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
   },
   "claude-opus-4-5": {
     "active_params_b": 175,
@@ -143,6 +197,18 @@
     "wh_per_1k_input": 0.32,
     "wh_per_1k_output": 0.92
   },
+  "claude-opus-5": {
+    "basis": "Estimated proxy, not a measurement. Claude Opus 5. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
+  "claude-opus-5-5": {
+    "basis": "Estimated proxy, not a measurement. Claude Opus 5.5. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.32,
+    "wh_per_1k_output": 0.92
+  },
   "claude-sonnet-4": {
     "active_params_b": 70,
     "architecture": "dense",
@@ -170,6 +236,18 @@
     "quantization": "bf16",
     "tier": 3,
     "total_params_b": 70,
+    "wh_per_1k_input": 0.11,
+    "wh_per_1k_output": 0.33
+  },
+  "claude-sonnet-5": {
+    "basis": "Estimated proxy, not a measurement. Claude Sonnet 5. No published energy figures or Jegham measurement. Proxied from claude-sonnet-4-6 (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.11,
+    "wh_per_1k_output": 0.33
+  },
+  "claude-sonnet-5-5": {
+    "basis": "Estimated proxy, not a measurement. Claude Sonnet 5.5. No published energy figures or Jegham measurement. Proxied from claude-sonnet-4-6 (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
     "wh_per_1k_input": 0.11,
     "wh_per_1k_output": 0.33
   },
@@ -269,6 +347,12 @@
     "wh_per_1k_input": 0.068,
     "wh_per_1k_output": 0.205
   },
+  "gemini-2.5-flash-lite": {
+    "basis": "Estimated proxy, not a measurement. Gemini 2.5 Flash-Lite. No published energy figures or Jegham measurement. Proxied from gemini-2.5-flash (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.068,
+    "wh_per_1k_output": 0.205
+  },
   "gemini-2.5-pro": {
     "active_params_b": 100,
     "architecture": "moe",
@@ -319,11 +403,47 @@
     "wh_per_1k_input": 0.068,
     "wh_per_1k_output": 0.205
   },
+  "gemini-3.5-flash-lite": {
+    "basis": "Estimated proxy, not a measurement. Gemini 3.5 Flash-Lite. No published energy figures or Jegham measurement. Proxied from gemini-3.1-flash-lite (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.034,
+    "wh_per_1k_output": 0.103
+  },
   "gemini-3.6-flash": {
     "basis": "Estimated proxy, not a measurement. Google's model card, published 2026-07-21, says Gemini 3.6 Flash is based on Gemini 3.5 Flash and is more token-efficient, but discloses no Wh/token, parameter count, architecture, serving hardware, or quantization. Proxied from gemini-3.5-flash; fewer tokens per task reduce total estimated energy through observed usage but do not justify changing energy per token. Tier 3 \u00b11000%. Source: https://deepmind.google/models/model-cards/gemini-3-6-flash/",
     "tier": 3,
     "wh_per_1k_input": 0.068,
     "wh_per_1k_output": 0.205
+  },
+  "gemini-3.8-flash": {
+    "basis": "Estimated proxy, not a measurement. Gemini 3.8 Flash. No published energy figures or Jegham measurement. Proxied from gemini-3.6-flash (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.068,
+    "wh_per_1k_output": 0.205
+  },
+  "gemini-4-argon": {
+    "basis": "Estimated proxy, not a measurement. Gemini 4 Argon. No published energy figures or Jegham measurement. Proxied from gemini-3.1-pro (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.21,
+    "wh_per_1k_output": 0.63
+  },
+  "gemini-4-carbon": {
+    "basis": "Estimated proxy, not a measurement. Gemini 4 Carbon. No published energy figures or Jegham measurement. Proxied from gemini-3.1-pro (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.21,
+    "wh_per_1k_output": 0.63
+  },
+  "gemini-4-hydrogen": {
+    "basis": "Estimated proxy, not a measurement. Gemini 4 Hydrogen. No published energy figures or Jegham measurement. Proxied from gemini-3.1-pro (nearest same-vendor row). The size class is not disclosed, so the Pro-class row is used. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.21,
+    "wh_per_1k_output": 0.63
+  },
+  "gemini-4-neon": {
+    "basis": "Estimated proxy, not a measurement. Gemini 4 Neon. No published energy figures or Jegham measurement. Proxied from gemini-3.1-pro (nearest same-vendor row). The size class is not disclosed, so the Pro-class row is used. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.21,
+    "wh_per_1k_output": 0.63
   },
   "gemma-4-31b-it": {
     "active_params_b": 30.7,
@@ -627,6 +747,20 @@
     "wh_per_1k_input": 5.4,
     "wh_per_1k_output": 16.1
   },
+  "gpt-5.5": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-5.5. No published energy figures or Jegham measurement. Proxied from gpt-5.6-sol (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.63,
+    "wh_per_1k_output": 1.88
+  },
+  "gpt-5.5-pro": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-5.5 Pro. No published energy figures or Jegham measurement. Proxied from gpt-5.4-pro (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 5.4,
+    "wh_per_1k_output": 16.1
+  },
   "gpt-5.6-luna": {
     "architecture": "reasoning",
     "basis": "Estimated proxy, not a measurement. No model-specific Wh/token or hardware disclosure. Conservatively proxied from gpt-5.6-sol rather than inferring compute or energy from API price; actual energy may be lower. Tier 3 \u00b11000%. Family efficiency context published 2026-07-29: https://openai.com/index/gpt-5-6-frontier-intelligence-efficiency/",
@@ -644,6 +778,55 @@
   "gpt-5.6-terra": {
     "architecture": "reasoning",
     "basis": "Estimated proxy, not a measurement. No model-specific Wh/token or hardware disclosure. Conservatively proxied from gpt-5.6-sol rather than inferring compute or energy from API price; actual energy may be lower. Tier 3 \u00b11000%. Family efficiency context published 2026-07-29: https://openai.com/index/gpt-5-6-frontier-intelligence-efficiency/",
+    "tier": 3,
+    "wh_per_1k_input": 0.63,
+    "wh_per_1k_output": 1.88
+  },
+  "gpt-6-astra": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-6 Astra. No published energy figures or Jegham measurement. Proxied from gpt-5.6-sol (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.63,
+    "wh_per_1k_output": 1.88
+  },
+  "gpt-6-luna": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-6 Luna. No published energy figures or Jegham measurement. Proxied from gpt-5.6-sol (nearest same-vendor row). Not scaled down for the smaller size: price is not evidence of energy. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.63,
+    "wh_per_1k_output": 1.88
+  },
+  "gpt-6-sol": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-6 Sol. No published energy figures or Jegham measurement. Proxied from gpt-5.6-sol (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.63,
+    "wh_per_1k_output": 1.88
+  },
+  "gpt-6.1-sol": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-6.1 Sol. No published energy figures or Jegham measurement. Proxied from gpt-5.6-sol (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.63,
+    "wh_per_1k_output": 1.88
+  },
+  "gpt-6.1-terra": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-6.1 Terra. No published energy figures or Jegham measurement. Proxied from gpt-5.6-sol (nearest same-vendor row). Not scaled down for the smaller size: price is not evidence of energy. Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.63,
+    "wh_per_1k_output": 1.88
+  },
+  "gpt-6.2-astra": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-6.2 Astra. No published energy figures or Jegham measurement. Proxied from gpt-5.6-sol (nearest same-vendor row). Tier 3 \u00b11000%.",
+    "tier": 3,
+    "wh_per_1k_input": 0.63,
+    "wh_per_1k_output": 1.88
+  },
+  "gpt-6.2-sol": {
+    "architecture": "reasoning",
+    "basis": "Estimated proxy, not a measurement. GPT-6.2 Sol. No published energy figures or Jegham measurement. Proxied from gpt-5.6-sol (nearest same-vendor row). Tier 3 \u00b11000%.",
     "tier": 3,
     "wh_per_1k_input": 0.63,
     "wh_per_1k_output": 1.88

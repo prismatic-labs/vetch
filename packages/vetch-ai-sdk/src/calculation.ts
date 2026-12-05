@@ -3,6 +3,7 @@ import energyJson from "./registry/energy.json" with { type: "json" };
 import pricingJson from "./registry/pricing.json" with { type: "json" };
 import wueJson from "./registry/wue.json" with { type: "json" };
 import globalAveragesJson from "./sensing/global_averages.json" with { type: "json" };
+import regionZonesJson from "./sensing/region_zones.json" with { type: "json" };
 
 import { canUseNodeCalibration } from "./node-capability.js";
 import type { VetchEvent, VetchModelMatch, VetchSignalQuality, VetchUsage } from "./types.js";
@@ -495,6 +496,21 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
     event.estimated_cost_cache_write_usd = cost.cacheWriteCost * priceMultiplier;
     event.estimated_cost_cache_read_usd = cost.cacheReadCost * priceMultiplier;
     event.billing_tier = priceMultiplier === 1.0 ? cost.billingTier : `${cost.billingTier}×${priceMultiplier}`;
+    if (cost.billingTier === "none") {
+      event.estimated_cost_usd = null;
+      event.estimated_cost_input_usd = null;
+      event.estimated_cost_output_usd = null;
+      event.estimated_cost_cache_write_usd = null;
+      event.estimated_cost_cache_read_usd = null;
+      event.billing_tier = "none";
+      const warning = `No list price for model '${event.model}', so its cost is blank, not zero.`
+        + (resolved.known
+          ? ` The nearest registry entry, '${resolved.resolvedModel}', may cost much more or less.`
+          : "");
+      if (!event.vetch_warnings.includes(warning)) {
+        event.vetch_warnings.push(warning);
+      }
+    }
 
     if (cacheReadTokens > 0 && event.estimated_cost_usd !== null) {
       const uncachedCost = calculateCost(
@@ -655,6 +671,26 @@ export function resolveModelMatch(model: string): ModelMatch {
   return { resolvedModel: model, known: false, precision: "fallback" };
 }
 
+// Suffixes that name a snapshot or calling mode of the same model at the same
+// list price. Mirrors Python calculation.py::_SAME_PRICE_SUFFIX_RE.
+const SAME_PRICE_SUFFIX_RE =
+  /(?:[-@](?:\d{8}|\d{4}-\d{2}-\d{2}|\d{2}-\d{4}|\d{2}-\d{2}|\d{4}|\d{3}|v\d+(?::\d+)?|latest|preview|thinking|batch))+$/;
+
+/** Whether the matched registry row's list price is this model's price. Energy can
+ * be proxied from a neighbouring model; a price cannot. Mirrors Python
+ * calculation.py::price_applies. */
+export function priceApplies(model: string, match: ModelMatch): boolean {
+  if (match.precision === "exact" || match.precision === "alias") {
+    return true;
+  }
+  if (match.precision !== "prefix") {
+    return false;
+  }
+  const name = model.toLowerCase();
+  const base = name.replace(SAME_PRICE_SUFFIX_RE, "");
+  return base !== name && (base in ENERGY || base in ALIASES);
+}
+
 /** Thin back-compat wrapper over resolveModelMatch. */
 export function resolveModel(model: string): { resolvedModel: string; known: boolean } {
   const match = resolveModelMatch(model);
@@ -805,8 +841,10 @@ function calculateCost(
   cacheReadTokens: number,
   cacheCreationTokens: number,
 ): CostResult {
-  const resolved = resolveModel(model);
-  if (!resolved.known || !(resolved.resolvedModel in PRICING)) {
+  const resolved = resolveModelMatch(model);
+  if (
+    !resolved.known || !(resolved.resolvedModel in PRICING) || !priceApplies(model, resolved)
+  ) {
     return {
       totalCost: 0,
       inputCost: 0,
@@ -828,8 +866,13 @@ function calculateCost(
     ? tierMultiplierInput
     : 1.0;
 
+  // AI SDK 6 reports inputTokens.total with cache reads AND writes included. Both
+  // are priced separately below, so take both out of the plain input.
   const cacheTokens = Math.min(Math.max(0, cacheReadTokens), Math.max(0, inputTokens));
-  const effectiveInput = Math.max(0, inputTokens) - cacheTokens;
+  const effectiveInput = Math.max(
+    0,
+    Math.max(0, inputTokens) - cacheTokens - Math.max(0, cacheCreationTokens),
+  );
   const cacheReadCost = cacheTokens *
     entry.usd_per_1k_input *
     inputTierMultiplier *
@@ -1004,6 +1047,11 @@ function calculateEmbodiedCarbon(
   return (Math.max(0, inputTokens) + Math.max(0, outputTokens)) / 1000 * embodiedFactor;
 }
 
+// Cloud region -> Electricity Maps zone, for the country average. Mirrors Python
+// sensing/grid.py::electricity_maps_zone.
+const REGION_ZONES: Record<string, string> = regionZonesJson.zones;
+const ZONE_RE = /^[A-Z]{2}(-[A-Z0-9]+)*$/;
+
 function getCarbonIntensity(region: string | null | undefined): GridIntensity {
   if (!region) {
     return {
@@ -1018,7 +1066,8 @@ function getCarbonIntensity(region: string | null | undefined): GridIntensity {
     return { intensity: regions[region]!, signalQuality: "blind", timestamp: null };
   }
 
-  const countryCode = extractCountryCode(region);
+  const zone = REGION_ZONES[region.toLowerCase()] ?? (ZONE_RE.test(region) ? region : null);
+  const countryCode = zone ? zone.slice(0, 2) : extractCountryCode(region);
   const countries = GLOBAL_AVERAGES.country_defaults ?? {};
   if (countryCode && countryCode in countries) {
     return { intensity: countries[countryCode]!, signalQuality: "blind", timestamp: null };
