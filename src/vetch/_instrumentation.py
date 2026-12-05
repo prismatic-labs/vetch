@@ -16,16 +16,19 @@ whose classes are not where Vetch expects them.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import importlib
 import importlib.abc
 import inspect
 import logging
+import os
 import sys
 import threading
+from collections.abc import Callable
 from contextvars import ContextVar
 from importlib.machinery import ModuleSpec
-from typing import Any, Callable
+from typing import Any
 
 from vetch.proxy import is_vetch_patched
 
@@ -325,6 +328,63 @@ def _provider(name: str) -> Any:
 
 
 # ---------------------------------------------------------------------------
+# Thread pools
+# ---------------------------------------------------------------------------
+
+_original_submit: Any = None
+
+
+def _in_vetch_scope() -> bool:
+    from vetch.context import get_active_context
+    from vetch.session import get_active_session
+
+    return get_active_session() is not None or get_active_context() is not None
+
+
+def propagate_to_thread_pools() -> None:
+    """Let work submitted to a thread pool inside a Session or wrap() belong to it.
+
+    A worker thread starts with an empty context, so a call made there was not
+    counted by the Session (or its circuit breaker) that submitted it. While a
+    Vetch scope is active, ``ThreadPoolExecutor.submit`` now runs the function in
+    a copy of the submitting context, as ``asyncio.to_thread`` does. Outside one,
+    it is unchanged. Plain ``threading.Thread`` is not covered.
+    ``VETCH_THREAD_CONTEXT=false`` turns this off.
+    """
+    global _original_submit
+    if _original_submit is not None:
+        return
+    if os.environ.get("VETCH_THREAD_CONTEXT", "").strip().lower() in ("0", "false", "no", "off"):
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    with _lock:
+        if _original_submit is not None:
+            return
+        original: Any = ThreadPoolExecutor.submit
+
+        @functools.wraps(original)
+        def submit(self: Any, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+            if _in_vetch_scope():
+                return original(self, contextvars.copy_context().run, fn, *args, **kwargs)
+            return original(self, fn, *args, **kwargs)
+
+        ThreadPoolExecutor.submit = submit  # type: ignore[method-assign]
+        _original_submit = original
+
+
+def _restore_thread_pools() -> None:
+    global _original_submit
+    if _original_submit is None:
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    with _lock:
+        ThreadPoolExecutor.submit = _original_submit  # type: ignore[method-assign]
+        _original_submit = None
+
+
+# ---------------------------------------------------------------------------
 # On and off
 # ---------------------------------------------------------------------------
 
@@ -343,6 +403,7 @@ def activate() -> None:
             return
         sys.meta_path.insert(0, _import_hook)
         _active = True
+    propagate_to_thread_pools()
     for name in _WATCHED_MODULES:
         module = sys.modules.get(name)
         if module is not None:
@@ -357,3 +418,4 @@ def deactivate() -> None:
             sys.meta_path.remove(_import_hook)
         _active = False
     _remove_method_hooks()
+    _restore_thread_pools()

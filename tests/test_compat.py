@@ -19,12 +19,12 @@ class TestPythonVersion:
     """Tests for Python version checking."""
 
     def test_min_python_version(self) -> None:
-        """Minimum Python version should be 3.9."""
-        assert MIN_PYTHON_VERSION == (3, 9)
+        """Minimum Python version should be 3.10."""
+        assert MIN_PYTHON_VERSION == (3, 10)
 
     def test_check_python_version_passes(self) -> None:
         """Current Python should pass version check."""
-        # We're running tests, so Python must be >= 3.9
+        # We're running tests, so Python must be >= 3.10
         assert check_python_version() is True
 
     def test_get_python_version_format(self) -> None:

@@ -648,6 +648,13 @@ def process_tags_single_pass(
 
     # SINGLE PASS: redact → filter → cardinality
     for key, value in tags.items():
+        # Tags are text. A UUID or a number is common and would otherwise make
+        # the event impossible to serialize, so it would be lost.
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            value = str(value)
+        key = str(key)
         # STEP 1: Redact sensitive values (if key is marked for redaction)
         if _redacted_tags and key in _redacted_tags and hmac_key:
             h = hmac.new(hmac_key, value.encode("utf-8"), hashlib.sha256)

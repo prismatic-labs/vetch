@@ -629,7 +629,7 @@ class SessionStats:
         input_similarity = max_same_input / window_size if window_size else 0.0
 
         if len(in_tokens) >= 2:
-            transitions = zip(in_tokens, in_tokens[1:])
+            transitions = zip(in_tokens, in_tokens[1:], strict=False)
             increases = sum(1 for before, after in transitions if after > before)
             input_increase_fraction = increases / (len(in_tokens) - 1)
             edge = min(3, len(in_tokens))

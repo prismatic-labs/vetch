@@ -188,6 +188,28 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         except Exception:
             return 0
 
+    def _cache_counts(self, response: _LLMResultLike) -> tuple[int, int]:
+        """Cached prompt tokens (read, written), summed over the generations.
+
+        LangChain's ``input_tokens`` already includes both, for every provider.
+        """
+        read = written = 0
+        for gen_list in response.generations:
+            for gen in gen_list:
+                um = getattr(getattr(gen, "message", None), "usage_metadata", None)
+                getter = getattr(um, "get", None)
+                details = (
+                    getter("input_token_details") if callable(getter) else None
+                ) or getattr(um, "input_token_details", None)
+                if details:
+                    read += self._um_get(details, "cache_read")
+                    written += self._um_get(details, "cache_creation")
+        if not read:
+            llm_output = response.llm_output or {}
+            details = (llm_output.get("token_usage") or {}).get("prompt_tokens_details") or {}
+            read = self._um_get(details, "cached_tokens")
+        return read, written
+
     def _extract_usage_and_model(
         self, response: _LLMResultLike
     ) -> tuple[int, int, int, str | None] | None:
@@ -284,7 +306,11 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                         elif "gemini" in ml:
                             provider = "google_genai"
 
-                    # Build usage dict
+                    # Cached prompt tokens are cheaper. Vetch counts Anthropic's
+                    # apart from the input, as the Anthropic API does.
+                    cache_read, cache_written = self._cache_counts(response)
+                    if provider == "anthropic":
+                        in_tok = max(0, in_tok - cache_read - cache_written)
                     usage: dict[str, Any] = {
                         "text": {
                             "input_tokens": in_tok,
@@ -298,6 +324,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                         model=model or "unknown",
                         provider=provider,
                         usage=usage,  # type: ignore[arg-type]
+                        cache_read_tokens=cache_read or None,
+                        cache_creation_tokens=cache_written or None,
                         is_stream=False,
                         complete=True,
                         tools_offered=tools_offered,

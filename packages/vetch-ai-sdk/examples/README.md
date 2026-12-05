@@ -25,5 +25,4 @@ See [nextjs-app-router/README.md](./nextjs-app-router/README.md). Uses `file:../
 ## Docs
 
 - [QUICKSTART-VERCEL.md](../../../QUICKSTART-VERCEL.md)
-- [SCOPE-v0.8.0-vercel.md](../../../docs/SCOPE-v0.8.0-vercel.md)
 - [NPM_PUBLISH.md](../../../docs/NPM_PUBLISH.md)

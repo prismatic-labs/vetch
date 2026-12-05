@@ -879,6 +879,12 @@ def _infer_openai_provider(base_url: str | None) -> str:
     return "openai-compatible"
 
 
+def _price_mode(response: Any) -> dict[str, Any] | None:
+    """The service tier OpenAI says it used (flex, priority/fast, default)."""
+    tier = getattr(response, "service_tier", None)
+    return {"service_tier": tier} if isinstance(tier, str) and tier else None
+
+
 @fail_open_metering
 def _after_create(
     result: Any, *args: Any, _vetch_provider: str = "openai", **kwargs: Any
@@ -931,6 +937,7 @@ def _after_create(
                 visible_output_chars=visible_chars,
                 finish_reason=finish_reason,
                 requested_max_tokens=_requested_max_tokens(kwargs),
+                price_mode=_price_mode(result),
                 **cap_kwargs,
             )
 
@@ -986,6 +993,7 @@ def _after_responses_create(
                 visible_output_chars=visible_chars,
                 finish_reason=finish_reason,
                 requested_max_tokens=_requested_responses_max_tokens(kwargs),
+                price_mode=_price_mode(result),
             )
 
 
@@ -1062,6 +1070,7 @@ class StreamWrapper(BaseStreamWrapper):
         """
         super().__init__(stream)
         self._model = "unknown"
+        self._price_mode: dict[str, Any] | None = None
         self._model_hint = model_hint if isinstance(model_hint, str) else "unknown"
         self._provider = provider
         self._hide_usage_chunk = hide_usage_chunk
@@ -1084,6 +1093,7 @@ class StreamWrapper(BaseStreamWrapper):
         model = getattr(chunk, "model", None)
         if model:
             self._model = model
+        self._price_mode = _price_mode(chunk) or self._price_mode
 
         # Count characters (not accumulate content)
         # Defensive access: verify choices exists and has elements
@@ -1152,6 +1162,7 @@ class StreamWrapper(BaseStreamWrapper):
                 accumulated_tik_tokens=self._tik_token_count,
                 content_type_hint=self._content_type_hint(),
                 visible_output_chars=self._accumulated_chars,
+                price_mode=self._price_mode,
                 **cap_kwargs,
             )
 
@@ -1177,6 +1188,7 @@ class ResponsesStreamWrapper(BaseStreamWrapper):
         super().__init__(stream)
         self._provider = provider
         self._model = model_hint if isinstance(model_hint, str) else "unknown"
+        self._price_mode: dict[str, Any] | None = None
         self._final_usage: Usage | None = None
         self._cache_read_tokens: int | None = None
         self._cache_creation_tokens: int | None = None
@@ -1193,6 +1205,7 @@ class ResponsesStreamWrapper(BaseStreamWrapper):
             model = getattr(response, "model", None)
             if model:
                 self._model = model
+            self._price_mode = _price_mode(response) or self._price_mode
             usage, cache_read, cache_creation = extract_responses_usage(response)
             if usage is not None:
                 self._final_usage = usage
@@ -1225,6 +1238,7 @@ class ResponsesStreamWrapper(BaseStreamWrapper):
                 cache_read_tokens=self._cache_read_tokens,
                 cache_creation_tokens=self._cache_creation_tokens,
                 visible_output_chars=self._accumulated_chars,
+                price_mode=self._price_mode,
             )
 
 

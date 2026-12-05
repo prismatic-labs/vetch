@@ -1,4 +1,5 @@
 {
+  "_tool_fees": {"anthropic": {"web_search_per_1k": 10.0, "as_of": "2026-12-05"}},
   "gpt-4": {
     "usd_per_1k_input": 0.03,
     "usd_per_1k_output": 0.06
@@ -136,6 +137,7 @@
     "as_of": "2026-08-07"
   },
   "gpt-5.5": {
+    "price_modes": {"flex": 0.5, "fast": 2.5},
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.03,
     "tier_threshold": 272000,
@@ -155,6 +157,7 @@
     "notes": "OpenAI lists no cached-input price for this model, so cache reads are priced as ordinary input."
   },
   "gpt-6-astra": {
+    "price_modes": {"flex": 0.5, "fast": 2.0},
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05,
     "tier_threshold": 272000,
@@ -165,6 +168,7 @@
     "as_of": "2026-12-04"
   },
   "gpt-6-sol": {
+    "price_modes": {"flex": 0.5, "fast": 2.0},
     "usd_per_1k_input": 0.002,
     "usd_per_1k_output": 0.01,
     "tier_threshold": 272000,
@@ -175,6 +179,7 @@
     "as_of": "2026-12-04"
   },
   "gpt-6-luna": {
+    "price_modes": {"flex": 0.5, "fast": 2.0},
     "usd_per_1k_input": 0.0001,
     "usd_per_1k_output": 0.0005,
     "tier_threshold": 272000,
@@ -185,6 +190,7 @@
     "as_of": "2026-12-04"
   },
   "gpt-6.1-sol": {
+    "price_modes": {"flex": 0.5, "fast": 2.0},
     "usd_per_1k_input": 0.002,
     "usd_per_1k_output": 0.01,
     "tier_threshold": 272000,
@@ -195,6 +201,7 @@
     "as_of": "2026-12-04"
   },
   "gpt-6.1-terra": {
+    "price_modes": {"flex": 0.5, "fast": 2.0},
     "usd_per_1k_input": 0.001,
     "usd_per_1k_output": 0.005,
     "tier_threshold": 272000,
@@ -205,6 +212,7 @@
     "as_of": "2026-12-04"
   },
   "gpt-6.2-astra": {
+    "price_modes": {"fast": 2.0},
     "usd_per_1k_input": 0.008,
     "usd_per_1k_output": 0.04,
     "tier_threshold": 272000,
@@ -215,6 +223,7 @@
     "as_of": "2026-12-04"
   },
   "gpt-6.2-sol": {
+    "price_modes": {"fast": 2.0},
     "usd_per_1k_input": 0.002,
     "usd_per_1k_output": 0.01,
     "tier_threshold": 272000,
@@ -258,6 +267,7 @@
     "cache_read_discount": 0.25
   },
   "claude-3-opus": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.015,
     "usd_per_1k_output": 0.075,
     "cache_read_discount": 0.1,
@@ -265,6 +275,7 @@
     "cache_creation_premium_1h": 2.0
   },
   "claude-3-sonnet": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015,
     "cache_read_discount": 0.1,
@@ -272,6 +283,7 @@
     "cache_creation_premium_1h": 2.0
   },
   "claude-3-haiku": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.00025,
     "usd_per_1k_output": 0.00125,
     "cache_read_discount": 0.1,
@@ -279,6 +291,7 @@
     "cache_creation_premium_1h": 2.0
   },
   "claude-3.5-sonnet": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015,
     "cache_read_discount": 0.1,
@@ -286,6 +299,7 @@
     "cache_creation_premium_1h": 2.0
   },
   "claude-3.5-haiku": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.0008,
     "usd_per_1k_output": 0.004,
     "cache_read_discount": 0.1,
@@ -293,6 +307,7 @@
     "cache_creation_premium_1h": 2.0
   },
   "claude-3.7-sonnet": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015,
     "cache_read_discount": 0.1,
@@ -300,6 +315,7 @@
     "cache_creation_premium_1h": 2.0
   },
   "claude-haiku-4-5": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.001,
     "usd_per_1k_output": 0.005,
     "cache_read_discount": 0.1,
@@ -307,6 +323,7 @@
     "cache_creation_premium_1h": 2.0
   },
   "claude-sonnet-4": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015,
     "cache_read_discount": 0.1,
@@ -314,6 +331,7 @@
     "cache_creation_premium_1h": 2.0
   },
   "claude-sonnet-4-5": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015,
     "cache_read_discount": 0.1,
@@ -322,6 +340,7 @@
     "as_of": "2026-06-23"
   },
   "claude-sonnet-4-6": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015,
     "cache_read_discount": 0.1,
@@ -330,6 +349,7 @@
     "as_of": "2026-06-23"
   },
   "claude-opus-4-5": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025,
     "cache_read_discount": 0.1,
@@ -338,6 +358,7 @@
     "as_of": "2026-06-23"
   },
   "claude-opus-4-6": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025,
     "cache_read_discount": 0.1,
@@ -346,6 +367,7 @@
     "as_of": "2026-06-23"
   },
   "claude-opus-4-7": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025,
     "cache_read_discount": 0.1,
@@ -354,6 +376,7 @@
     "as_of": "2026-06-23"
   },
   "claude-opus-4-8": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025,
     "cache_read_discount": 0.1,
@@ -362,6 +385,7 @@
     "as_of": "2026-06-23"
   },
   "claude-opus-4": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.015,
     "usd_per_1k_output": 0.075,
     "cache_read_discount": 0.1,
@@ -370,6 +394,7 @@
     "as_of": "2026-12-04"
   },
   "claude-opus-4-1": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.015,
     "usd_per_1k_output": 0.075,
     "cache_read_discount": 0.1,
@@ -378,6 +403,7 @@
     "as_of": "2026-12-04"
   },
   "claude-opus-5": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1, "fast": 2.0},
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025,
     "cache_read_discount": 0.1,
@@ -386,6 +412,7 @@
     "as_of": "2026-12-04"
   },
   "claude-opus-5-5": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1, "fast": 2.0},
     "usd_per_1k_input": 0.004,
     "usd_per_1k_output": 0.02,
     "cache_read_discount": 0.05,
@@ -394,6 +421,7 @@
     "as_of": "2026-12-04"
   },
   "claude-sonnet-5": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.002,
     "usd_per_1k_output": 0.01,
     "cache_read_discount": 0.1,
@@ -402,6 +430,7 @@
     "as_of": "2026-12-04"
   },
   "claude-sonnet-5-5": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.002,
     "usd_per_1k_output": 0.01,
     "cache_read_discount": 0.05,
@@ -410,6 +439,7 @@
     "as_of": "2026-12-04"
   },
   "claude-haiku-5-5": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.0001,
     "usd_per_1k_output": 0.0005,
     "tier_threshold": 100000,
@@ -421,6 +451,7 @@
     "as_of": "2026-12-04"
   },
   "claude-fable-5": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05,
     "cache_read_discount": 0.1,
@@ -429,6 +460,7 @@
     "as_of": "2026-12-04"
   },
   "claude-fable-5-1": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05,
     "cache_read_discount": 0.025,
@@ -437,6 +469,7 @@
     "as_of": "2026-12-04"
   },
   "claude-fable-5-2": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1, "fast": 2.0},
     "usd_per_1k_input": 0.008,
     "usd_per_1k_output": 0.04,
     "cache_read_discount": 0.025,
@@ -445,6 +478,7 @@
     "as_of": "2026-12-04"
   },
   "claude-mythos-5": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05,
     "cache_read_discount": 0.1,
@@ -453,6 +487,7 @@
     "as_of": "2026-12-04"
   },
   "claude-mythos-5-1": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1},
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05,
     "cache_read_discount": 0.025,
@@ -461,6 +496,7 @@
     "as_of": "2026-12-04"
   },
   "claude-mythos-5-2": {
+    "price_modes": {"batch": 0.5, "us_inference": 1.1, "fast": 2.0},
     "usd_per_1k_input": 0.008,
     "usd_per_1k_output": 0.04,
     "cache_read_discount": 0.025,
@@ -469,6 +505,7 @@
     "as_of": "2026-12-04"
   },
   "claude-3.7-sonnet-thinking": {
+    "price_modes": {"batch": 0.5},
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015,
     "cache_read_discount": 0.1,

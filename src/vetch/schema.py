@@ -26,7 +26,7 @@ Schema v2.2 changes (additive, no version bump — fields may be added):
 """
 
 from collections.abc import Mapping
-from typing import Any, Literal, TypedDict, Union
+from typing import Any, Literal, TypedDict
 
 SCHEMA_VERSION = "2"
 
@@ -57,7 +57,7 @@ CONFIDENCE_ORDER: dict[ConfidenceClass, int] = {
 }
 
 
-def confidence_class(model_match: Union[str, None]) -> ConfidenceClass:
+def confidence_class(model_match: str | None) -> ConfidenceClass:
     """Collapse a ``model_match`` precision onto its coarse confidence class.
 
     Unknown / missing precisions are treated as ``"none"`` (least trusted) so an
@@ -69,8 +69,8 @@ def confidence_class(model_match: Union[str, None]) -> ConfidenceClass:
 
 
 def calibration_confidence_class(
-    calibration_match: Union[str, None],
-) -> Union[ConfidenceClass, None]:
+    calibration_match: str | None,
+) -> ConfidenceClass | None:
     """Map ``calibration_match`` onto a confidence class, or None if absent.
 
     ``calibration_match`` is already exact/curated/proxy (or null when no
@@ -113,7 +113,7 @@ def event_confidence_class(event: Mapping[str, Any]) -> ConfidenceClass:
     return registry
 
 
-def meets_min_confidence(model_match: Union[str, None], minimum: ConfidenceClass) -> bool:
+def meets_min_confidence(model_match: str | None, minimum: ConfidenceClass) -> bool:
     """True if ``model_match`` is at least as trusted as ``minimum``."""
     return CONFIDENCE_ORDER[confidence_class(model_match)] >= CONFIDENCE_ORDER[minimum]
 
@@ -203,11 +203,11 @@ class Usage(TypedDict, total=False):
     Schema v2.1 adds reasoning (extended thinking) support.
     """
 
-    text: Union[TextUsage, None]
-    image: Union[ImageUsage, None]
-    audio: Union[AudioUsage, None]
-    video: Union[VideoUsage, None]
-    reasoning: Union[TextUsage, None]  # Extended thinking tokens (Gemini Flash Thinking, etc.)
+    text: TextUsage | None
+    image: ImageUsage | None
+    audio: AudioUsage | None
+    video: VideoUsage | None
+    reasoning: TextUsage | None  # Extended thinking tokens (Gemini Flash Thinking, etc.)
 
 
 class InferenceEvent(TypedDict, total=False):
@@ -241,46 +241,52 @@ class InferenceEvent(TypedDict, total=False):
     multimodal: bool  # True if request includes non-text modalities (image/audio/video)
 
     # Usage
-    usage: Union[Usage, None]
-    accumulated_chars: Union[int, None]  # For partial streams
+    usage: Usage | None
+    accumulated_chars: int | None  # For partial streams
 
     # Estimates
-    estimated_energy_wh: Union[float, None]
-    estimated_carbon_g: Union[float, None]
-    estimated_water_l: Union[float, None]  # Water usage in liters
-    estimated_cost_usd: Union[float, None]
-    estimated_cost_input_usd: Union[float, None]
-    estimated_cost_output_usd: Union[float, None]
-    estimated_cost_cache_write_usd: Union[float, None]  # Cost to write tokens to cache
+    estimated_energy_wh: float | None
+    estimated_carbon_g: float | None
+    estimated_water_l: float | None  # Water usage in liters
+    estimated_cost_usd: float | None
+    estimated_cost_input_usd: float | None
+    estimated_cost_output_usd: float | None
+    estimated_cost_cache_write_usd: float | None  # Cost to write tokens to cache
     # Actual discounted cost paid for cache-read tokens, not the saving.
     # See cache_cost_saving_usd for the difference vs. uncached input price.
-    estimated_cost_cache_read_usd: Union[float, None]
+    estimated_cost_cache_read_usd: float | None
+    # Server-side tool fees in estimated_cost_usd, such as Anthropic web search.
+    estimated_cost_tools_usd: float | None
     # "list" = public list pricing; "self-hosted" = no per-token API charge
     # (cost 0); "unknown" = OpenAI-compatible third-party endpoint whose price
-    # we don't track (cost null). See prepare_inference_metrics cost routing.
+    # we don't track (cost null). A reported price mode is appended, for
+    # example "list (flex tier ×0.5)". See prepare_inference_metrics.
     billing_tier: str
+    # The tier or speed the provider reports it served the call with
+    # ("flex", "priority", "fast", "batch", ...). None when not reported.
+    service_tier: str | None
 
     # Signal quality
     signal_quality: Literal["live", "delayed", "blind", "unknown"]
     energy_tier: int  # 0=measured, 1=vendor, 2=validated, 3=estimated
-    energy_uncertainty_pct: Union[int, None]  # Uncertainty %: 20/50/100/1000 for tier 0/1/2/3
+    energy_uncertainty_pct: int | None  # Uncertainty %: 20/50/100/1000 for tier 0/1/2/3
     # v0.4.0: Explicit confidence bounds. Both are derived from
     # ``estimated_energy_wh`` and ``energy_uncertainty_pct`` — they don't
     # introduce new modelling, just expose the existing uncertainty as
     # absolute Wh / gCO2 numbers so downstream tooling doesn't have to
     # repeat the math. ``p5_*`` is the lower bound, ``p95_*`` the upper.
-    energy_p5_wh: Union[float, None]
-    energy_p95_wh: Union[float, None]
-    carbon_p5_g: Union[float, None]
-    carbon_p95_g: Union[float, None]
+    energy_p5_wh: float | None
+    energy_p95_wh: float | None
+    carbon_p5_g: float | None
+    carbon_p95_g: float | None
     # "registry" | "override" | "fallback" | "local_calibration" |
     # "reused_calibration" | "community_calibration"
     energy_source: str
-    energy_override_source: Union[str, None]
-    energy_basis: Union[str, None]
+    energy_override_source: str | None
+    energy_basis: str | None
     # How a local/hardware calibration resolved for this event (None = no calib).
     # Distinct from model_match (registry name resolution).
-    calibration_match: Union[Literal["exact", "curated", "proxy"], None]
+    calibration_match: Literal["exact", "curated", "proxy"] | None
     # Modality completeness of the energy figure (v2.2). "complete" means either
     # the call had no visual input, or the visual portion was priced with a
     # visual coefficient. "text_only" means the call carried visual input that
@@ -307,85 +313,85 @@ class InferenceEvent(TypedDict, total=False):
     energy_estimate_kind: Literal["point", "lower_bound"]
 
     # Grid data
-    grid_intensity_gco2e_kwh: Union[float, None]
-    grid_intensity_timestamp: Union[str, None]  # ISO8601 UTC
+    grid_intensity_gco2e_kwh: float | None
+    grid_intensity_timestamp: str | None  # ISO8601 UTC
     grid_intensity_time_of_day: bool  # True if using hourly grid data
-    region: Union[str, None]
-    embodied_carbon_g: Union[float, None]  # Hardware manufacturing emissions
+    region: str | None
+    embodied_carbon_g: float | None  # Hardware manufacturing emissions
 
     # PUE (Power Usage Effectiveness) metadata
-    pue: Union[float, None]  # Datacenter efficiency (e.g., 1.10 for Google, 1.15 for AWS)
-    pue_tier: Union[int, None]  # 1=operator-disclosed/override, 2=host assumed, 3=default
-    pue_source: Union[str, None]  # Source description (e.g., "Google Environmental Report 2024")
-    water_tier: Union[int, None]  # 1=region-published, 3=fleet/geography average, None if unknown
-    water_basis: Union[str, None]  # Citation for the WUE coefficient, or "explicit override"
-    water_boundary: Union[str, None]  # Measurement boundary, currently "onsite"
-    water_accounting_kind: Union[str, None]  # consumption, withdrawal, cooling water
-    water_uncertainty_pct: Union[float, None]  # Set only via an explicit wue_override
+    pue: float | None  # Datacenter efficiency (e.g., 1.10 for Google, 1.15 for AWS)
+    pue_tier: int | None  # 1=operator-disclosed/override, 2=host assumed, 3=default
+    pue_source: str | None  # Source description (e.g., "Google Environmental Report 2024")
+    water_tier: int | None  # 1=region-published, 3=fleet/geography average, None if unknown
+    water_basis: str | None  # Citation for the WUE coefficient, or "explicit override"
+    water_boundary: str | None  # Measurement boundary, currently "onsite"
+    water_accounting_kind: str | None  # consumption, withdrawal, cooling water
+    water_uncertainty_pct: float | None  # Set only via an explicit wue_override
 
     # Request metadata
     is_stream: bool
     is_batch: bool  # True if using batch API (50% discount)
     is_embedding: bool  # True if embedding generation (different energy profile)
     complete: bool
-    latency_ms: Union[float, None]
-    visible_output_chars: Union[int, None]  # Output character count; no text stored
-    finish_reason: Union[str, None]  # Provider finish status, e.g. stop/length
-    requested_max_tokens: Union[int, None]  # Caller-requested output cap if available
+    latency_ms: float | None
+    visible_output_chars: int | None  # Output character count; no text stored
+    finish_reason: str | None  # Provider finish status, e.g. stop/length
+    requested_max_tokens: int | None  # Caller-requested output cap if available
 
     # Capability observability (v0.10.0)
-    tools_offered: Union[list[CapabilityRef], None]
-    tools_invoked: Union[list[CapabilityRef], None]
-    tool_call_count: Union[int, None]
-    capabilities_invoked: Union[list[CapabilityRef], None]
-    tool_schema_tokens: Union[dict[str, int], None]
+    tools_offered: list[CapabilityRef] | None
+    tools_invoked: list[CapabilityRef] | None
+    tool_call_count: int | None
+    capabilities_invoked: list[CapabilityRef] | None
+    tool_schema_tokens: dict[str, int] | None
 
     # Attribution
-    tags: Union[dict[str, str], None]
+    tags: dict[str, str] | None
 
     # Error handling
     error: bool
-    error_type: Union[str, None]
-    retry_count: Union[int, None]  # Application-level retries for this logical call (0 = first try)
+    error_type: str | None
+    retry_count: int | None  # Application-level retries for this logical call (0 = first try)
 
     # Tracking status
     tracking_disabled: bool
     tracking_degraded: bool  # True if tracking is active but with reduced accuracy
 
     # Diagnostic warnings (fail-loud transparency)
-    vetch_warnings: Union[list[str], None]
+    vetch_warnings: list[str] | None
 
     # Budget tracking (for threshold hooks)
-    budget_energy_wh: Union[float, None]
-    budget_carbon_g: Union[float, None]
-    budget_cost_usd: Union[float, None]
-    budget_exceeded: Union[bool, None]
+    budget_energy_wh: float | None
+    budget_carbon_g: float | None
+    budget_cost_usd: float | None
+    budget_exceeded: bool | None
 
     # Token estimation metadata
     usage_estimated: bool  # True if tokens were heuristically estimated
-    usage_estimation_method: Union[str, None]  # "char_ratio", "model_default", etc.
+    usage_estimation_method: str | None  # "char_ratio", "model_default", etc.
 
     # Prompt caching metadata (Anthropic, OpenAI)
-    cache_read_tokens: Union[int, None]  # Tokens read from cache (cost savings)
-    cache_creation_tokens: Union[int, None]  # Tokens written to cache (extra cost)
-    cache_hit: Union[bool, None]  # True if any cache was used
-    cache_energy_saving_wh: Union[float, None]  # Energy saved vs. uncached baseline (Wh)
+    cache_read_tokens: int | None  # Tokens read from cache (cost savings)
+    cache_creation_tokens: int | None  # Tokens written to cache (extra cost)
+    cache_hit: bool | None  # True if any cache was used
+    cache_energy_saving_wh: float | None  # Energy saved vs. uncached baseline (Wh)
     # Realized cost saving vs. uncached baseline: full input price minus discounted
     # cache-read price. Distinct from estimated_cost_cache_read_usd, the cost paid.
-    cache_cost_saving_usd: Union[float, None]
+    cache_cost_saving_usd: float | None
     # Carbon saved vs. uncached baseline, using the same grid/PUE path as carbon_g.
-    cache_carbon_saving_g: Union[float, None]
+    cache_carbon_saving_g: float | None
 
     # Session tracking (v0.1.6)
-    session_id: Union[str, None]  # ID of parent session if event is part of a session
+    session_id: str | None  # ID of parent session if event is part of a session
 
     # Distributed tracing (v0.1.8)
-    trace_id: Union[str, None]  # W3C trace ID for correlation with APM tools
-    span_id: Union[str, None]  # W3C span ID for correlation with APM tools
-    parent_span_id: Union[str, None]  # Parent span ID for nested operations
+    trace_id: str | None  # W3C trace ID for correlation with APM tools
+    span_id: str | None  # W3C span ID for correlation with APM tools
+    parent_span_id: str | None  # Parent span ID for nested operations
 
     # Deduplication (v0.1.8)
-    request_fingerprint: Union[str, None]  # SHA256 hash for duplicate detection (16-char)
+    request_fingerprint: str | None  # SHA256 hash for duplicate detection (16-char)
 
 
 class EnergyOverride(TypedDict, total=False):
@@ -401,13 +407,13 @@ class EnergyOverride(TypedDict, total=False):
         3: Estimated - Calculated from parameter count and architecture class
     """
 
-    wh_per_1k_input: Union[float, None]
-    wh_per_1k_output: Union[float, None]
+    wh_per_1k_input: float | None
+    wh_per_1k_output: float | None
     tier: int  # 0, 1, 2, or 3
     source: str  # Free-text provenance
     basis: str  # Methodology/provenance detail
-    wh_per_image: Union[float, None]  # VLM only: Wh per image (vision encoder cost)
-    intercept_wh: Union[float, None]  # Fixed per-request overhead from nested LS fit
+    wh_per_image: float | None  # VLM only: Wh per image (vision encoder cost)
+    intercept_wh: float | None  # Fixed per-request overhead from nested LS fit
     visual_tokens_per_image: int
 
 
@@ -416,7 +422,7 @@ class ValidationResult:
 
     def __init__(
         self,
-        value: Union[EnergyOverride, None],
+        value: EnergyOverride | None,
         warnings: list[str],
     ) -> None:
         self.value = value
@@ -425,7 +431,7 @@ class ValidationResult:
 
 def validate_energy_override(
     override: dict[str, object],
-) -> tuple[Union[EnergyOverride, None], list[str]]:
+) -> tuple[EnergyOverride | None, list[str]]:
     """Validate energy_override dict.
 
     A partial override is valid: null/omitted axes are unidentified (do not
@@ -443,7 +449,7 @@ def validate_energy_override(
         warnings.append("energy_override must be a dict, ignoring")
         return None, warnings
 
-    def _axis(key: str) -> Union[float, None]:
+    def _axis(key: str) -> float | None:
         if key not in override:
             return None
         val = override[key]

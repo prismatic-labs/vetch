@@ -14,8 +14,12 @@ from typing import Any
 
 # Patterns for common secrets
 _SECRET_PATTERNS = [
-    # API keys (OpenAI-style sk- prefix, various lengths)
-    (re.compile(r'\b(sk-[a-zA-Z0-9]{10,})', re.IGNORECASE), '[REDACTED_API_KEY]'),
+    # Provider API keys. Current formats carry dashes and underscores after the
+    # prefix (sk-proj-..., sk-svcacct-..., sk-ant-api03-...), so the character
+    # class must too.
+    (re.compile(r'\b(sk-[A-Za-z0-9_\-]{10,})'), '[REDACTED_API_KEY]'),
+    (re.compile(r'\bAIza[A-Za-z0-9_\-]{30,}'), '[REDACTED_API_KEY]'),  # Google
+    (re.compile(r'\b(?:xai|gsk|pplx|hf)[-_][A-Za-z0-9_\-]{20,}'), '[REDACTED_API_KEY]'),
     (
         re.compile(r'\b(api[_-]?key["\']?\s*[:=]\s*["\']?)([a-zA-Z0-9_\-]{20,})', re.IGNORECASE),
         r'\1[REDACTED_API_KEY]',

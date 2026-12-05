@@ -144,6 +144,13 @@ def save_config(config: dict[str, object]) -> None:
     CONFIG_PATH.write_text(json.dumps(config, indent=2))
 
 
+def _format_usd(value: float) -> str:
+    """Dollars with enough digits to see a single call's cost ($0.00045, not $0.00)."""
+    if value == 0 or value >= 0.01:
+        return f"${value:.2f}"
+    return f"${value:.2g}"
+
+
 def estimate(args: argparse.Namespace) -> None:
     """Estimate energy/carbon/cost for a specific model and token counts."""
     from vetch.calculation import calculate_carbon, calculate_cost, calculate_energy
@@ -202,7 +209,7 @@ def estimate(args: argparse.Namespace) -> None:
     if cost_usd is None:
         print("Cost:    unknown     [no list price for this model]")
     else:
-        print(f"Cost:    ${cost_usd:.2f}       [list pricing]")
+        print(f"Cost:    {_format_usd(cost_usd)}       [list pricing]")
     print()
     print(f"Energy basis: {basis}")
     print(f"PUE source:   {pue_source}")
@@ -233,7 +240,8 @@ def compare(args: argparse.Namespace) -> None:
             "energy": energy_wh,
             "cost": None if billing_tier == "none" else list_cost,
             "carbon": carbon_g,
-            "known": known
+            "known": known,
+            "tier": tier,
         })
 
     # Sort by energy ascending
@@ -244,18 +252,25 @@ def compare(args: argparse.Namespace) -> None:
         return
 
     # Table output
-    print(f"{'Model':<20} {'Energy (Wh)':<15} {'Cost ($)':<12} {'Carbon (g)':<10}")
-    print("─" * 60)
+    print(f"{'Model':<20} {'Energy (Wh)':<15} {'Tier':<6} {'Cost ($)':<12} {'Carbon (g)':<10}")
+    print("─" * 68)
     for r in results:
         indicator = "" if r["known"] else "*"
         name = r['model'] + indicator
-        cost = "unknown" if r["cost"] is None else f"${r['cost']:.2f}"
-        print(f"{name:<20} ~{r['energy']:<14.2f} {cost:<12} ~{r['carbon']:<9.1f}")
+        cost = "unknown" if r["cost"] is None else _format_usd(r["cost"])
+        print(f"{name:<20} ~{r['energy']:<14.2f} {r['tier']:<6} {cost:<12} ~{r['carbon']:<9.1f}")
 
     region_name = args.region or 'global'
     intensity = grid.intensity_gco2e_kwh
     print(f"\nGrid: {region_name} ({intensity:.0f} gCO2e/kWh, {grid.signal_quality})")
-    print("All estimates are tier 3 (order of magnitude uncertainty).")
+    tiers = {r["tier"] for r in results}
+    if any(t >= 3 for t in tiers) and any(t < 3 for t in tiers):
+        print(
+            "Tiers differ: tier 0-2 figures are measured, tier 3 are order-of-magnitude "
+            "estimates. Do not rank energy across them."
+        )
+    elif tiers == {3}:
+        print("All estimates are tier 3 (order of magnitude uncertainty).")
     if any(not r["known"] for r in results):
         print("* Model not in registry, using conservative fallback.")
     print("Run 'vetch estimate --model <name>' for derivation details.")
@@ -796,7 +811,7 @@ def calibrate_cuda_cmd(args: argparse.Namespace) -> None:
                 print(_json.dumps([dataclasses.asdict(r) for r in results], indent=2))
             else:
                 print(f"\nBatched calibration complete: {len(results)} concurrency records.")
-                for c, r in zip(concs, results):
+                for c, r in zip(concs, results, strict=False):
                     img = (
                         f"  wh_per_image={r.wh_per_image:.6f}"
                         if r.wh_per_image is not None else ""

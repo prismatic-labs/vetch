@@ -9,7 +9,7 @@ Observe Vercel AI SDK 6.x calls with **Vetch schema v2** events: token usage, en
 store, `calibration_match`, multimodal `energy_completeness`, confidence floors).
 The JS package keeps **registry parity** with Python for cloud estimates; those
 Python-only calibration/confidence surfaces are not in this middleware yet.
-Honest capability matrix: [`docs/SCOPE-v0.8.0-vercel.md`](docs/SCOPE-v0.8.0-vercel.md).
+What it does and does not do: [Current Limits](packages/vetch-ai-sdk/README.md#current-limits) in the package README.
 
 ---
 
@@ -290,6 +290,5 @@ Minimal App Router example with `waitUntil`, `sessionId`, and collector env vars
 
 - **API and limits:** [`packages/vetch-ai-sdk/README.md`](packages/vetch-ai-sdk/README.md)
 - **Examples index:** [`packages/vetch-ai-sdk/examples/README.md`](packages/vetch-ai-sdk/examples/README.md)
-- **Architecture notes:** [`docs/vercel-ai-sdk-poc.md`](docs/vercel-ai-sdk-poc.md)
 - **Waste taxonomy (Python session codes):** [`docs/inference-waste-taxonomy.md`](docs/inference-waste-taxonomy.md)
 - **Python quickstart:** [`QUICKSTART.md`](QUICKSTART.md)

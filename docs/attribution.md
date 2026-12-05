@@ -123,11 +123,8 @@ vetch.configure_capabilities(
 
 Capability names can be redacted for privacy: set `VETCH_REDACTION_KEY`, or pass `redact_names=True` / `redacted_names=[...]` to `configure_capabilities`. Session-level rollups are computed Python-side; the JS SDK derives capabilities and redacts names but leaves rollups to the Python side.
 
-For the full design (the Kind A/B/C capability model, the registry map, and the cost semantics), see [capability-observability-build.md](capability-observability-build.md).
-
 ## Related
 
 - [audit-report.md](audit-report.md): turning tagged sessions into a per-dimension spend report
 - [inference-waste-taxonomy.md](inference-waste-taxonomy.md): the advisories, including `TOOL-DEAD-001` and `CAP-001`
 - [how-detection-works.md](how-detection-works.md): why the stall circuit breaker needs an explicit `Session`
-- [capability-observability-build.md](capability-observability-build.md): the full tool/capability observability design

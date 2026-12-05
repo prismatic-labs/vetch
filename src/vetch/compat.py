@@ -15,7 +15,7 @@ from typing import NamedTuple
 logger = logging.getLogger(__name__)
 
 # Minimum Python version
-MIN_PYTHON_VERSION = (3, 9)
+MIN_PYTHON_VERSION = (3, 10)
 
 # SDK versions Vetch is tested with. Outside this range calls are still recorded,
 # with one warning per process. Vetch once declined to patch instead, and a new
@@ -41,7 +41,7 @@ def check_python_version() -> bool:
     """Check if Python version meets minimum requirement.
 
     Returns:
-        True if Python >= 3.9, False otherwise.
+        True if Python >= 3.10, False otherwise.
     """
     return sys.version_info >= MIN_PYTHON_VERSION
 

@@ -64,12 +64,13 @@ As of v0.2.4, most major commercial models are upgraded to **Tier 1** using empi
 ### Coverage (v0.2.4)
 
 **Jegham-measured (Tier 1, prompt-length-aware):**
-GPT-4 Turbo, GPT-4o, GPT-4o-mini, GPT-4.1, GPT-4.1-mini, GPT-4.1-nano, GPT-4.5, o1, o3, o3-mini, o4-mini, DeepSeek-R1, DeepSeek-V3, LLaMA 3.1 8B/70B/405B, LLaMA 3.3 70B, Claude 3.7 Sonnet, Claude 3.7 Sonnet (Extended Thinking)
+GPT-4 Turbo, GPT-4o, GPT-4o-mini, GPT-4.1, GPT-4.1-mini, GPT-4.1-nano, GPT-4.5, o1, o3, o3-mini, o4-mini, DeepSeek-R1, DeepSeek-V3, LLaMA 3 70B, LLaMA 3.1 8B/70B/405B, LLaMA 3.3 70B, Claude 3.5 Sonnet, Claude 3.5 Haiku, Claude 3.7 Sonnet, Claude 3.7 Sonnet (Extended Thinking)
 
-**Jegham v6 — figures reported, registry upgrade pending verification:**
-Claude 3.5 Haiku, Claude 3.5 Sonnet — appear in Jegham et al. v6 (arXiv:2505.09598v6, revised 2025-11-24) with measured energy figures. Both remain Tier 3 in Vetch pending confirmation of per-scenario (short/medium/long) values and correct PUE adjustment. See Known Registry Gaps.
+**From v6 (read 2026-12-05, arXiv:2505.09598v6 Table 4):** Claude 3.5 Sonnet (0.973 / 3.638 / 7.772 Wh per short / medium / long query), Claude 3.5 Haiku (0.975 / 4.464 / 8.010) and LLaMA 3 70B (0.861 / 2.871; no long figure, so long prompts use the medium one) moved from Tier 3 to Tier 1. Claude 3.7 Sonnet was updated to v6 (0.950 / 2.989 / 5.671; medium was 2.781 in the version first used). The registry had these three at 6 to 28 times below the published figures, outside its own ±1000% band.
 
-**Note on source version:** Existing Tier 1 `basis` strings cite `arXiv:2505.09598` without a version pin. The paper is now at v6. Existing coefficients have not been reconciled against v6 figures; any differences are expected to fall within measurement uncertainty (±20–50%) but should be confirmed before audit-grade use. New entries added from v6 onward should include the version string in their `basis`.
+**Proxies re-based (2026-12-05):** every Tier 3 Claude row now takes the measured values of its nearest measured sibling instead of a parameter-count guess. Sonnet 4 to 5.5 take Claude 3.7 Sonnet's, the most recent Sonnet measured. Opus 4 to 5.5, Fable and Mythos take the same, as the largest Anthropic model measured, so they are likely low for larger models. Haiku 4.5 and 5.5 and Claude 3 Haiku take Claude 3.5 Haiku's. Claude 3 Sonnet and Claude 3 Opus take Claude 3.5 Sonnet's. One consequence to know: the paper measured 3.5 Haiku above 3.5 Sonnet at every prompt size, so the Haiku proxies now report more energy than the Sonnet and Opus ones. That is what the measurements say, not a known property of the newer models.
+
+**Note on source version:** The other Tier 1 rows were taken from earlier versions of the paper and have not been reconciled with v6. For GPT-4.1 the medium figure moved from about 2.5 to 3.161 Wh. Rows taken from v6 cite it in their `basis`.
 
 **No Jegham coverage (Google models, Tier 3):**
 Jegham et al. (2025) does **not** cover any Google/Gemini models. Gemini 2.0 Flash is anchored to Google's published 0.24 Wh median Gemini Apps text prompt, but that source does not publish token counts, input/output split, or per-model coefficients, so it remains Tier 3. Gemini 2.5 Flash and Pro also use Tier 3 proxy estimates only.
@@ -91,19 +92,13 @@ wh_out = 3 × wh_in
 
 ### PUE Handling (Critical)
 
-Jegham measures energy at the API layer (server IT equipment draw) **before** datacenter PUE overhead. Registry values are therefore **IT-equipment-only (pre-PUE)**. Vetch applies PUE once in `calculate_carbon()` via `VETCH_DEFAULT_PUE` (default 1.2×). Never apply PUE to registry values directly — that was the v0.1.6 double-counting bug. Every Jegham-derived `basis` string explicitly states: "IT equipment energy only (pre-PUE). Vetch applies PUE separately in calculate_carbon()."
-
-Jegham reports datacenter PUE context for transparency (AWS 1.14, Azure 1.12) but does **not** include it in per-token figures.
+Jegham's per-query figures **include** datacenter overhead: Section 4.2 says "PUE factor is also incorporated to account for datacenter-level overheads", and Section 5.3 gives "0.42 Wh (±0.13 Wh) for a short GPT-4o prompt (0.37 Wh without datacenter overhead)". The registry therefore divides each figure by the PUE of the host the paper assumed (AWS 1.14, Azure 1.12) and stores IT-equipment energy only. Vetch applies PUE once, in `calculate_carbon()`. Never apply PUE to registry values directly: that was the v0.1.6 double-counting bug.
 
 ### Extended Thinking Auto-Detection (v0.2.4)
 
 When `thinking={"type": "enabled"}` is passed to `anthropic.messages.create()`, Vetch automatically appends `-thinking` to the model name before registry lookup. This resolves to `claude-3.7-sonnet-thinking` which has higher energy coefficients reflecting measured Extended Thinking overhead.
 
 ### Known Registry Gaps
-
-**claude-3.5-sonnet** — Currently Tier 3 (±1000%). Jegham et al. v6 (arXiv:2505.09598v6) reports measured figures. Registry upgrade pending verification of per-scenario (short/medium/long) values and correct PUE divisor (AWS 1.14).
-
-**claude-3.5-haiku** — Currently Tier 3. Previously noted as "listed but not measured" in the version of Jegham consulted during v0.2.4. Jegham v6 appears to include measured figures. Same verification requirements as claude-3.5-sonnet. Note: Jegham's data shows smaller or less-efficient models sometimes use more energy than larger ones at medium prompt length (batching overhead dominates); verify figures before adding a basis note on this.
 
 **Indic scripts** — Devanagari, Bengali, Tamil, and similar scripts tokenize poorly in all current models (3–8 Unicode code points per token). The char-count fallback will underestimate token counts for Indic text.
 
@@ -166,6 +161,26 @@ $5/$25 rate. Energy for all is Tier-3 proxy (no measurement exists). Open-weight
 be cross-validated against the direct-measurement sources below (ML.ENERGY, Samsi,
 TokenPowerBench); closed hosted-API models have no public power telemetry and stay
 inferred/Tier 3 by necessity.
+
+**Price modes and tool fees (verified 2026-12-05).** `price_modes` on a pricing row
+multiplies its list price when the provider reports that mode for a call. A mode a
+row does not list leaves that call's cost blank, never the standard price.
+- OpenAI, from https://developers.openai.com/api/docs/pricing: Flex is half the
+  standard price where offered (gpt-5.5, gpt-6-sol, gpt-6-astra, gpt-6-luna,
+  gpt-6.1-sol, gpt-6.1-terra; none listed for gpt-6.2). Fast, which "Priority
+  processing was renamed" on July 30, 2026, is 2x standard for the GPT-6 rows and
+  2.5x for gpt-5.5. Ultrafast, regional processing and web search fees are not
+  modelled.
+- Anthropic, from https://platform.claude.com/docs/en/about-claude/pricing: Batch is
+  "a 50 percent discount on both input and output tokens" for every Claude row. Fast
+  mode is 2x on Fable 5.2, Mythos 5.2, Opus 5.5 and Opus 5. `inference_geo: "us"` is
+  1.1x "for Claude 4.6 and later models". Web search is "$10 USD per 1,000
+  searches" (`_tool_fees`).
+- Gemini cached input, from https://aistudio.google.com/docs/pricing: 0.1x input for
+  2.5 Flash-Lite, 3 Flash, 3.1 Pro, 3.1 Flash-Lite, 3.5 Flash-Lite, 3.6 and 3.8 Flash;
+  0.05x for Gemini 4 (implicit caching only). The rows already matched. Gemini 2.5
+  Pro, 2.0 Flash and 1.5 are not on the page, so their cached tokens are priced at
+  the full input rate, an upper bound, with a warning.
 
 **v0.13.0 rows (verified 2026-12-04):** Claude Opus 4, 4.1, 5 and 5.5, Sonnet 5 and 5.5,
 Haiku 5.5, Fable and Mythos 5, 5.1 and 5.2 from platform.claude.com/docs/en/about-claude/pricing

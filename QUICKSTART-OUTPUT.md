@@ -136,6 +136,16 @@ Each run appends JSON lines. Works with `jq`, Splunk, Elasticsearch, etc.
 
 ---
 
+## Option 5: Your application's own logging
+
+```bash
+VETCH_OUTPUT=logging python your_app.py
+```
+
+Each event goes to Python's `logging`, as a JSON line at INFO on the `vetch.emitter` logger, and from there to whatever handlers your application configured. Without this setting Vetch keeps events out of your logs, even when you call `logging.basicConfig()`.
+
+---
+
 ## Route to multiple destinations
 
 ```python
@@ -186,7 +196,5 @@ Falls back to regional averages if live data is unavailable.
 | Programmatic HTTP | `vetch.configure_http_endpoint(url, api_key)` |
 | OTLP (Grafana/Datadog) | `vetch.configure_otlp_export(endpoint, headers)` |
 | File output | `VETCH_OUTPUT=/path/to/file.jsonl` |
+| Your app's logging | `VETCH_OUTPUT=logging` |
 | Green routing | `vetch.get_cleanest_region(candidates)` |
-
-> **Hosted dashboard and team analytics** — for a managed solution with cross-service aggregation,
-> cost attribution dashboards, and CSRD-ready reports, see [vetch.io](https://vetch.io).

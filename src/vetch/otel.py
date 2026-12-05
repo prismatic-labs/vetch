@@ -47,9 +47,14 @@ _advisory_waste_histogram: Any = None  # vetch.advisory.waste_usd{code}
 # Background export queue (non-blocking export)
 # Configurable via VETCH_EXPORT_QUEUE_SIZE (default: 1000)
 _DEFAULT_QUEUE_SIZE = 1000
-_queue_size = int(os.environ.get("VETCH_EXPORT_QUEUE_SIZE", str(_DEFAULT_QUEUE_SIZE)))
+try:
+    _queue_size = int(os.environ.get("VETCH_EXPORT_QUEUE_SIZE", str(_DEFAULT_QUEUE_SIZE)))
+except ValueError:
+    _queue_size = _DEFAULT_QUEUE_SIZE
 _export_queue: queue.Queue[InferenceEvent | None] = queue.Queue(maxsize=_queue_size)
 _export_thread: threading.Thread | None = None
+_worker_lock = threading.Lock()
+_atexit_registered = False
 
 # Dropped events tracking (for observability and backpressure detection)
 _dropped_events_count: int = 0
@@ -191,7 +196,6 @@ def configure_otlp_export(
 
     try:
         # Try importing OTel SDK components
-        from opentelemetry import metrics, trace
         from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import (
             OTLPMetricExporter,
         )
@@ -250,21 +254,19 @@ def configure_otlp_export(
             }
         )
 
-        # Configure tracing
+        # Vetch's own providers, not the global ones: setting those would take
+        # tracing over from the host application, and refuse its own setup later.
         tracer_provider = TracerProvider(resource=resource)
         span_exporter = OTLPSpanExporter(endpoint=endpoint, headers=headers or None)
         tracer_provider.add_span_processor(BatchSpanProcessor(span_exporter))
-        trace.set_tracer_provider(tracer_provider)
-        _tracer = trace.get_tracer("vetch", __version__)
+        _tracer = tracer_provider.get_tracer("vetch", __version__)
 
-        # Configure metrics
         metric_exporter = OTLPMetricExporter(endpoint=endpoint, headers=headers or None)
         metric_reader = PeriodicExportingMetricReader(
             metric_exporter, export_interval_millis=60000
         )
         meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
-        metrics.set_meter_provider(meter_provider)
-        _meter = metrics.get_meter("vetch", __version__)
+        _meter = meter_provider.get_meter("vetch", __version__)
 
         # Create metric instruments
         _energy_histogram = _meter.create_histogram(
@@ -300,8 +302,7 @@ def configure_otlp_export(
 
         _otlp_configured = True
 
-        # Start background export worker
-        _start_export_worker()
+        # The export worker starts with the first event (see export_event_otlp).
 
         logger.info(f"OTLP export configured: {endpoint}")
         return True
@@ -490,14 +491,33 @@ def _export_worker() -> None:
 
 
 def _start_export_worker() -> None:
-    """Start the background export worker thread."""
-    global _export_thread
+    """Start the background export worker thread, once per process."""
+    global _export_thread, _atexit_registered
     if _export_thread is not None and _export_thread.is_alive():
         return
-    _shutdown_event.clear()
-    _export_thread = threading.Thread(target=_export_worker, daemon=True, name="vetch-otlp-export")
-    _export_thread.start()
-    atexit.register(_shutdown_export_worker)
+    with _worker_lock:
+        if _export_thread is not None and _export_thread.is_alive():
+            return
+        _shutdown_event.clear()
+        _export_thread = threading.Thread(
+            target=_export_worker, daemon=True, name="vetch-otlp-export"
+        )
+        _export_thread.start()
+        if not _atexit_registered:
+            atexit.register(_shutdown_export_worker)
+            _atexit_registered = True
+
+
+def _after_fork_in_child() -> None:
+    """A thread does not survive fork(): the child starts its own worker."""
+    global _export_queue, _export_thread, _worker_lock
+    _export_queue = queue.Queue(maxsize=_queue_size)
+    _export_thread = None
+    _worker_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def _shutdown_export_worker() -> None:
@@ -556,6 +576,7 @@ def export_event_otlp(event: InferenceEvent) -> bool:
         return False
 
     try:
+        _start_export_worker()
         _export_queue.put_nowait(event)
         return True
     except queue.Full:

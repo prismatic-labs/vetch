@@ -1721,6 +1721,70 @@ def _calculate_tiered_cost(
     return (tokens * higher_rate) / 1000
 
 
+_STANDARD_TIERS = frozenset({"", "default", "auto", "standard"})
+
+
+def price_mode_adjustment(
+    model: str, provider: str, mode: dict[str, Any]
+) -> tuple[float | None, list[str], list[str], float]:
+    """How the provider's reported price mode changes a call's list cost.
+
+    Reads the model's ``price_modes`` row (published multipliers, e.g. OpenAI
+    ``flex`` 0.5 and ``fast`` 2.0, Anthropic ``batch`` 0.5, ``fast`` 2.0 and
+    ``us_inference`` 1.1) and the provider's ``_tool_fees``.
+
+    Returns:
+        (multiplier, labels, warnings, tool fees in USD). The multiplier is None
+        when the call used a mode with no published price for this model: its
+        cost is then unknown, not the standard price.
+    """
+    match = resolve_model_match(model)
+    _load_registry()
+    entry = cast("dict[str, Any]", (_PRICING or {}).get(match.name) or {})
+    modes = entry.get("price_modes") or {}
+    factor = 1.0
+    labels: list[str] = []
+    applied: list[tuple[str, str]] = []
+
+    tier = str(mode.get("service_tier") or "").lower()
+    if tier not in _STANDARD_TIERS:
+        applied.append(("fast" if tier in ("priority", "fast") else tier, f"{tier} tier"))
+    if str(mode.get("speed") or "").lower() == "fast":
+        applied.append(("fast", "fast mode"))
+    if str(mode.get("inference_geo") or "").lower() == "us":
+        applied.append(("us_inference", "US-only inference"))
+
+    for key, label in applied:
+        multiplier = modes.get(key)
+        if not isinstance(multiplier, (int, float)):
+            return (
+                None,
+                [label],
+                [f"No published price for {label} on '{model}', so its cost is blank."],
+                0.0,
+            )
+        factor *= float(multiplier)
+        labels.append(f"{label} ×{multiplier:g}")
+
+    tool_fees = 0.0
+    searches = mode.get("web_search_requests")
+    if isinstance(searches, int) and searches > 0:
+        fees = cast("dict[str, Any]", (_PRICING or {}).get("_tool_fees") or {})
+        per_1k = (fees.get(provider) or {}).get("web_search_per_1k")
+        if isinstance(per_1k, (int, float)):
+            tool_fees = searches * float(per_1k) / 1000
+            labels.append(f"{searches} web search(es)")
+    return factor, labels, [], tool_fees
+
+
+def cached_price_known(model: str) -> bool:
+    """True if the registry has this model's price for cached input tokens."""
+    match = resolve_model_match(model)
+    _load_registry()
+    entry = (_PRICING or {}).get(match.name)
+    return isinstance(entry, dict) and "cache_read_discount" in entry
+
+
 def calculate_cost(
     input_tokens: int,
     output_tokens: int,
@@ -1793,10 +1857,12 @@ def calculate_cost(
         return 0.0, 0.0, 0.0, 0.0, 0.0, "none"
 
     # Cache-aware cost calculation
-    # Cache read tokens are charged at a discount (default: 10% of input price)
+    # Cache read tokens are charged at the model's published cached-input rate.
+    # A row without one prices them at the full input rate, an upper bound,
+    # rather than at a discount nobody published (see cached_price_known).
     # Cache creation tokens: 1.0 = same as input price (OpenAI default),
     # 1.25 = Anthropic premium. Only override if the model explicitly sets it.
-    cache_read_discount = entry.get("cache_read_discount", 0.1)
+    cache_read_discount = entry.get("cache_read_discount", 1.0)
     cache_creation_premium = entry.get("cache_creation_premium", 1.0)
     # 1-hour TTL writes cost more than the default 5-minute writes (Anthropic:
     # 2.0x vs 1.25x input). Fall back to the 5-minute premium when a model does
@@ -2365,6 +2431,16 @@ def prepare_inference_metrics(
                     cache_creation_1h_tokens=cache_creation_1h_tokens,
                     prompt_tokens=prompt_tokens,
                 )
+                if (
+                    cache_read_tokens
+                    and metrics.billing_tier != "none"
+                    and not cached_price_known(model)
+                ):
+                    metrics.warnings.append(
+                        f"No published price for cached input on '{model}': its "
+                        f"{cache_read_tokens} cached tokens are priced at the full "
+                        "input rate, so the cost is an upper bound."
+                    )
                 if metrics.billing_tier == "none":
                     metrics.cost_usd = None
                     metrics.cost_in_usd = None

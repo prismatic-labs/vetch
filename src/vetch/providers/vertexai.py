@@ -39,7 +39,7 @@ from vetch._streams import (
 )
 from vetch.compat import get_vertexai_version, warn_if_untested
 from vetch.context import get_active_context, mark_call_start
-from vetch.providers._google_usage import build_google_usage
+from vetch.providers._google_usage import build_google_usage, extract_cached_tokens
 
 if TYPE_CHECKING:
     from vetch.schema import Usage
@@ -303,6 +303,8 @@ def _after_generate(result: Any, model_obj: Any, *args: Any, **kwargs: Any) -> N
         # Non-streaming: capture immediately
         usage = extract_usage(result)
         model = extract_model(model_obj)
+        usage_metadata = getattr(result, "usage_metadata", None)
+        cache_read = extract_cached_tokens(usage_metadata) if usage_metadata else None
 
         ctx = get_active_context()
         if ctx is not None:
@@ -322,6 +324,7 @@ def _after_generate(result: Any, model_obj: Any, *args: Any, **kwargs: Any) -> N
                 model=model,
                 provider="vertexai",
                 usage=usage,
+                cache_read_tokens=cache_read,
                 is_stream=False,
                 complete=True,
                 **cap_kwargs,
@@ -370,6 +373,7 @@ class StreamWrapper(BaseStreamWrapper):
         self._model = model_name
         self._region = region
         self._final_usage: Usage | None = None
+        self._cache_read_tokens: int | None = None
         self._init_text_meter(model_name)
 
     def _process_chunk(self, chunk: Any) -> None:
@@ -377,6 +381,7 @@ class StreamWrapper(BaseStreamWrapper):
         usage_metadata = getattr(chunk, "usage_metadata", None)
         if usage_metadata:
             self._final_usage = build_google_usage(usage_metadata)
+            self._cache_read_tokens = extract_cached_tokens(usage_metadata)
 
         # Count characters from text content (not accumulate)
         text = getattr(chunk, "text", None)
@@ -403,6 +408,7 @@ class StreamWrapper(BaseStreamWrapper):
                 model=self._model,
                 provider="vertexai",
                 usage=self._final_usage,
+                cache_read_tokens=self._cache_read_tokens,
                 is_stream=True,
                 accumulated_chars=self._accumulated_chars,
                 complete=self._complete,

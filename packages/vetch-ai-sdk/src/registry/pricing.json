@@ -1,8 +1,17 @@
 {
+  "_tool_fees": {
+    "anthropic": {
+      "as_of": "2026-12-05",
+      "web_search_per_1k": 10.0
+    }
+  },
   "claude-3-haiku": {
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.00025,
     "usd_per_1k_output": 0.00125
   },
@@ -10,6 +19,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.015,
     "usd_per_1k_output": 0.075
   },
@@ -17,6 +29,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
   },
@@ -24,6 +39,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.0008,
     "usd_per_1k_output": 0.004
   },
@@ -31,6 +49,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
   },
@@ -38,6 +59,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
   },
@@ -45,6 +69,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
   },
@@ -53,6 +80,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05
   },
@@ -61,6 +92,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.025,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05
   },
@@ -69,6 +104,11 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.025,
+    "price_modes": {
+      "batch": 0.5,
+      "fast": 2.0,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.008,
     "usd_per_1k_output": 0.04
   },
@@ -76,6 +116,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.001,
     "usd_per_1k_output": 0.005
   },
@@ -84,6 +127,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "tier_multiplier_input": 5.0,
     "tier_multiplier_output": 5.0,
     "tier_threshold": 100000,
@@ -95,6 +142,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05
   },
@@ -103,6 +154,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.025,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.05
   },
@@ -111,6 +166,11 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.025,
+    "price_modes": {
+      "batch": 0.5,
+      "fast": 2.0,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.008,
     "usd_per_1k_output": 0.04
   },
@@ -119,6 +179,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.015,
     "usd_per_1k_output": 0.075
   },
@@ -127,6 +190,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.015,
     "usd_per_1k_output": 0.075
   },
@@ -135,6 +201,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025
   },
@@ -143,6 +212,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025
   },
@@ -151,6 +224,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025
   },
@@ -159,6 +236,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025
   },
@@ -167,6 +248,11 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "fast": 2.0,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.005,
     "usd_per_1k_output": 0.025
   },
@@ -175,6 +261,11 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.05,
+    "price_modes": {
+      "batch": 0.5,
+      "fast": 2.0,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.004,
     "usd_per_1k_output": 0.02
   },
@@ -182,6 +273,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
   },
@@ -190,6 +284,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5
+    },
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
   },
@@ -198,6 +295,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.003,
     "usd_per_1k_output": 0.015
   },
@@ -206,6 +307,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.002,
     "usd_per_1k_output": 0.01
   },
@@ -214,6 +319,10 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "cache_read_discount": 0.05,
+    "price_modes": {
+      "batch": 0.5,
+      "us_inference": 1.1
+    },
     "usd_per_1k_input": 0.002,
     "usd_per_1k_output": 0.01
   },
@@ -446,6 +555,10 @@
   "gpt-5.5": {
     "as_of": "2026-12-04",
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "fast": 2.5,
+      "flex": 0.5
+    },
     "tier_multiplier_input": 2.0,
     "tier_multiplier_output": 1.5,
     "tier_threshold": 272000,
@@ -496,6 +609,10 @@
     "as_of": "2026-12-04",
     "cache_creation_premium": 1.25,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "fast": 2.0,
+      "flex": 0.5
+    },
     "tier_multiplier_input": 2.0,
     "tier_multiplier_output": 1.5,
     "tier_threshold": 272000,
@@ -506,6 +623,10 @@
     "as_of": "2026-12-04",
     "cache_creation_premium": 1.25,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "fast": 2.0,
+      "flex": 0.5
+    },
     "tier_multiplier_input": 2.0,
     "tier_multiplier_output": 1.5,
     "tier_threshold": 272000,
@@ -516,6 +637,10 @@
     "as_of": "2026-12-04",
     "cache_creation_premium": 1.25,
     "cache_read_discount": 0.1,
+    "price_modes": {
+      "fast": 2.0,
+      "flex": 0.5
+    },
     "tier_multiplier_input": 2.0,
     "tier_multiplier_output": 1.5,
     "tier_threshold": 272000,
@@ -526,6 +651,10 @@
     "as_of": "2026-12-04",
     "cache_creation_premium": 1.25,
     "cache_read_discount": 0.05,
+    "price_modes": {
+      "fast": 2.0,
+      "flex": 0.5
+    },
     "tier_multiplier_input": 2.0,
     "tier_multiplier_output": 1.5,
     "tier_threshold": 272000,
@@ -536,6 +665,10 @@
     "as_of": "2026-12-04",
     "cache_creation_premium": 1.25,
     "cache_read_discount": 0.05,
+    "price_modes": {
+      "fast": 2.0,
+      "flex": 0.5
+    },
     "tier_multiplier_input": 2.0,
     "tier_multiplier_output": 1.5,
     "tier_threshold": 272000,
@@ -546,6 +679,9 @@
     "as_of": "2026-12-04",
     "cache_creation_premium": 1.25,
     "cache_read_discount": 0.05,
+    "price_modes": {
+      "fast": 2.0
+    },
     "tier_multiplier_input": 2.0,
     "tier_multiplier_output": 1.5,
     "tier_threshold": 272000,
@@ -556,6 +692,9 @@
     "as_of": "2026-12-04",
     "cache_creation_premium": 1.25,
     "cache_read_discount": 0.05,
+    "price_modes": {
+      "fast": 2.0
+    },
     "tier_multiplier_input": 2.0,
     "tier_multiplier_output": 1.5,
     "tier_threshold": 272000,

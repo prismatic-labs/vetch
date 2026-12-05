@@ -41,7 +41,7 @@ from vetch._streams import (
 )
 from vetch.compat import get_genai_version, warn_if_untested
 from vetch.context import get_active_context, mark_call_start
-from vetch.providers._google_usage import build_google_usage
+from vetch.providers._google_usage import build_google_usage, extract_cached_tokens
 from vetch.proxy import is_vetch_patched
 
 if TYPE_CHECKING:
@@ -99,11 +99,13 @@ class _GenAIStreamWrapper(BaseStreamWrapper):
         super().__init__(stream)
         self._model = model
         self._final_usage: Usage | None = None
+        self._cache_read_tokens: int | None = None
 
     def _process_chunk(self, chunk: Any) -> None:
         usage_metadata = getattr(chunk, "usage_metadata", None)
         if usage_metadata:
             self._final_usage = build_google_usage(usage_metadata)
+            self._cache_read_tokens = extract_cached_tokens(usage_metadata)
         text = getattr(chunk, "text", None)
         if text:
             self._accumulated_chars += len(text)
@@ -123,6 +125,7 @@ class _GenAIStreamWrapper(BaseStreamWrapper):
                 model=self._model,
                 provider="google_genai",
                 usage=self._final_usage,
+                cache_read_tokens=self._cache_read_tokens,
                 is_stream=True,
                 accumulated_chars=self._accumulated_chars,
                 complete=self._complete,
@@ -137,10 +140,12 @@ class _AsyncGenAIStreamWrapper(AsyncStreamMixin, _GenAIStreamWrapper):  # type: 
 
 
 @fail_open_metering
-def _capture_genai_response(response: Any) -> None:
+def _capture_genai_response(response: Any, requested_model: Any = None) -> None:
     """Report a non-streaming response to the active context."""
     usage, cache_read, cache_create = extract_usage(response)
     model = extract_model(response)
+    if model == "unknown" and isinstance(requested_model, str):
+        model = _normalize_model_name(requested_model)
 
     ctx = get_active_context()
     if ctx is None:
@@ -252,7 +257,7 @@ class _WeakMethodWrapper:
                 model_name = _normalize_model_name(str(kwargs.get("model", "unknown")))
                 return _GenAIStreamWrapper(response, model_name)
 
-            _capture_genai_response(response)
+            _capture_genai_response(response, kwargs.get("model"))
             return response
 
 
@@ -320,7 +325,7 @@ class _WeakAsyncMethodWrapper:
                 model_name = _normalize_model_name(str(kwargs.get("model", "unknown")))
                 return _AsyncGenAIStreamWrapper(response, model_name)
 
-            _capture_genai_response(response)
+            _capture_genai_response(response, kwargs.get("model"))
             return response
 
 
@@ -398,14 +403,9 @@ def extract_usage(response: Any) -> tuple[Usage | None, int | None, int | None]:
     if usage_metadata is None:
         return None, None, None
 
-    usage_dict = build_google_usage(usage_metadata)
-
-    # Google GenAI doesn't currently expose cache tokens in the same way
-    # as Vertex AI, so we return None for now
-    cache_read_tokens = None
-    cache_creation_tokens = None
-
-    return usage_dict, cache_read_tokens, cache_creation_tokens
+    # Writes to an explicit cache are billed when the cache is created, not per
+    # call, so there is no cache-creation count here.
+    return build_google_usage(usage_metadata), extract_cached_tokens(usage_metadata), None
 
 
 def _normalize_model_name(model: str) -> str:
@@ -438,9 +438,16 @@ def extract_model(response: Any) -> str:
     Returns:
         Normalized model identifier string.
     """
-    # Google GenAI returns models in format "models/gemini-1.5-pro-001"
-    # We normalize to just "gemini-1.5-pro"
-    model = getattr(response, "model_name", None) or "unknown"
+    # The SDK reports the model that answered as ``model_version``, sometimes in
+    # the form "models/gemini-1.5-pro-001", normalized to "gemini-1.5-pro".
+    model = next(
+        (
+            value
+            for value in (getattr(response, name, None) for name in ("model_version", "model_name"))
+            if isinstance(value, str) and value
+        ),
+        "unknown",
+    )
 
     if model == "unknown":
         return model

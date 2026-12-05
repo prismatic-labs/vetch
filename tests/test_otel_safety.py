@@ -100,7 +100,8 @@ class TestOTLPConfiguration:
                 # Should succeed
                 assert result is True
                 assert otel.is_otlp_configured()
-                mock_start_worker.assert_called_once()
+                # The worker starts with the first event, not here.
+                mock_start_worker.assert_not_called()
                 mock_logger.info.assert_called()
 
     @patch("vetch.otel._start_export_worker")
@@ -271,10 +272,15 @@ class TestQueueBackpressure:
             except queue.Empty:
                 break
 
+    @patch("vetch.otel._start_export_worker")  # a stuck exporter: nothing drains
     @patch("vetch.otel.logger")
     @patch("time.monotonic")
-    def test_dropped_events_rate_limited_logging(self, mock_monotonic, mock_logger):
+    def test_dropped_events_rate_limited_logging(self, mock_monotonic, mock_logger, _worker):
         """Dropped events are logged with rate limiting."""
+        # No worker left running by an earlier test may drain the queue.
+        otel._shutdown_export_worker()
+        otel._dropped_events_count = 0
+        otel._last_drop_warning = 0.0
         # Mock monotonic time - start at a reasonable value
         mock_monotonic.return_value = 1000.0
 

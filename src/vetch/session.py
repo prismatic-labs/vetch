@@ -585,6 +585,9 @@ class Session:
         """Enter session context."""
         import time
 
+        from vetch._instrumentation import propagate_to_thread_pools
+
+        propagate_to_thread_pools()
         self._start_time = time.perf_counter()
         self._token = _active_session.set(self)
         return self
@@ -614,6 +617,9 @@ class Session:
         """Async enter session context."""
         import time
 
+        from vetch._instrumentation import propagate_to_thread_pools
+
+        propagate_to_thread_pools()
         self._start_time = time.perf_counter()
         self._token = _active_session.set(self)
         return self

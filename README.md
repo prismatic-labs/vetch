@@ -351,7 +351,8 @@ OpenAI-compatible endpoints work automatically with `vetch.instrument()` and are
 |----------|-------------|
 | `VETCH_DISABLED` | Set to `true` to completely disable Vetch (emergency kill switch) |
 | `VETCH_REGION` | Default grid region (e.g., `us-east-1`, `eu-west-1`) |
-| `VETCH_OUTPUT` | Output target: `none` (default), `stderr`, or file path |
+| `VETCH_OUTPUT` | Output target: `none` (default), `stderr`, a file path, or `logging` (events go to your app's own logging setup, at INFO on the `vetch.emitter` logger) |
+| `VETCH_THREAD_CONTEXT` | Set to `false` to stop work submitted to a `ThreadPoolExecutor` inside a `Session` or `wrap()` from belonging to it |
 | `VETCH_HOME` | Vetch home directory (default: `~/.vetch/`) |
 | `VETCH_REGISTRY_REMOTE` | Set to `false` to disable remote registry updates |
 | `VETCH_REGISTRY_PATH` | Path to offline registry directory (air-gapped environments) |
@@ -364,7 +365,7 @@ OpenAI-compatible endpoints work automatically with `vetch.instrument()` and are
 
 - **Fail-open.** Every operation (patching, calculation, emission) is wrapped in isolated error handlers. If Vetch fails, your LLM call proceeds normally and a `tracking_disabled: true` event is logged. Vetch will never cause an inference outage.
 - **Privacy.** Vetch never stores prompt or completion text. It records only token counts, model names, timing, tags, finish reason, and visible output character count. No PII or prompt data leaves your environment.
-- **Thread safety.** `contextvars` for async session isolation, locked session stats, and `WeakKeyDictionary` for client patching. Create a `Session` per request/job/agent; set global config (`set_stall_action`, `set_advisory_thresholds`) at startup, not per request.
+- **Thread safety.** `contextvars` for async session isolation, locked session stats, and `WeakKeyDictionary` for client patching. Work submitted to a `ThreadPoolExecutor` inside a `Session` or `wrap()` belongs to it, as with `asyncio.to_thread` (Vetch makes `submit` copy the caller's context while one is open; `VETCH_THREAD_CONTEXT=false` turns this off); a plain `threading.Thread` does not. Create a `Session` per request/job/agent; set global config (`set_stall_action`, `set_advisory_thresholds`) at startup, not per request.
 
 ## Current limitations
 

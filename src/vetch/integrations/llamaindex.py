@@ -16,9 +16,12 @@ Usage::
 
 from __future__ import annotations
 
+import importlib
 import logging
 from collections import deque
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
+
+from vetch._instrumentation import CallCounter, counter_for_run
 
 if TYPE_CHECKING:
     from llama_index.core.callbacks.schema import CBEventType  # type: ignore[import-not-found]
@@ -26,11 +29,92 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class VetchCallbackHandler:
+class _CallbackHandlerFallback:
+    """What the handler needs from LlamaIndex's base class, when it is absent."""
+
+    def __init__(self, event_starts_to_ignore: Any, event_ends_to_ignore: Any) -> None:
+        self.event_starts_to_ignore = tuple(event_starts_to_ignore)
+        self.event_ends_to_ignore = tuple(event_ends_to_ignore)
+
+
+def _resolve_base() -> type[_CallbackHandlerFallback]:
+    """LlamaIndex's ``BaseCallbackHandler``: its CallbackManager reads its attributes."""
+    try:
+        module = importlib.import_module("llama_index.core.callbacks.base_handler")
+    except ImportError:
+        return _CallbackHandlerFallback
+    return cast(type[_CallbackHandlerFallback], module.BaseCallbackHandler)
+
+
+if TYPE_CHECKING:
+    _CallbackHandlerBase = _CallbackHandlerFallback
+else:
+    _CallbackHandlerBase = _resolve_base()
+
+
+def _field(obj: Any, name: str) -> Any:
+    """Read ``name`` from a response object or from the dict some integrations keep."""
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _usage_from_raw(raw: Any) -> dict[str, Any] | None:
+    """Model, token counts and cache counts from a provider response.
+
+    OpenAI-style usage counts cached tokens inside ``prompt_tokens``; Anthropic-style
+    usage reports them apart from ``input_tokens``. Vetch's provider label follows
+    the convention, because the cost maths depends on it.
+    """
+    usage = _field(raw, "usage")
+    if usage is None:
+        usage = _field(_field(raw, "additional_kwargs"), "usage")
+    if usage is None:
+        return None
+    model = _field(raw, "model")
+    prompt, completion = _count(_field(usage, "prompt_tokens")), _count(
+        _field(usage, "completion_tokens")
+    )
+    if prompt is not None or completion is not None:
+        cached = _count(_field(_field(usage, "prompt_tokens_details"), "cached_tokens"))
+        provider = "google_genai" if "gemini" in str(model).lower() else "openai"
+        return {
+            "model": model,
+            "provider": provider,
+            "input_tokens": prompt or 0,
+            "output_tokens": completion or 0,
+            "cache_read_tokens": cached,
+            "cache_creation_tokens": None,
+        }
+    inp, out = _count(_field(usage, "input_tokens")), _count(_field(usage, "output_tokens"))
+    if inp is not None or out is not None:
+        return {
+            "model": model,
+            "provider": "anthropic",
+            "input_tokens": inp or 0,
+            "output_tokens": out or 0,
+            "cache_read_tokens": _count(_field(usage, "cache_read_input_tokens")),
+            "cache_creation_tokens": _count(_field(usage, "cache_creation_input_tokens")),
+        }
+    return None
+
+
+class VetchCallbackHandler(_CallbackHandlerBase):
     """LlamaIndex callback handler for Vetch energy/carbon tracking.
 
     Integrates with LlamaIndex's callback system to automatically track
     all LLM calls in query engines, agents, and custom pipelines.
+
+    With ``vetch.instrument()``, or inside ``vetch.wrap()``, Vetch already records
+    calls to the OpenAI, Anthropic and Google SDKs. The handler then leaves those
+    calls alone, so each call gets one event, and its totals cover only the calls
+    it recorded itself.
 
     Attributes:
         total_cost: Cumulative cost across all LLM calls (USD)
@@ -52,6 +136,7 @@ class VetchCallbackHandler:
             tags: Default tags to add to all events
             session_id: Optional session ID for grouping related calls
         """
+        super().__init__(event_starts_to_ignore=[], event_ends_to_ignore=[])
         self.region = region
         self.tags = tags or {}
         self.session_id = session_id
@@ -69,6 +154,8 @@ class VetchCallbackHandler:
 
         # Track individual events for detailed analysis
         self.events: deque[dict[str, Any]] = deque(maxlen=1000)  # Bounded to prevent OOM
+        # Per LLM event: the call counter and its value when the event started.
+        self._recorded_at_start: dict[str, tuple[CallCounter, int]] = {}
 
         # Try to import vetch (fail gracefully if not installed)
         try:
@@ -80,6 +167,14 @@ class VetchCallbackHandler:
             logger.warning("Vetch not installed. VetchCallbackHandler will not track metrics.")
             self._vetch_available = False
 
+    @staticmethod
+    def _is_llm(event_type: Any) -> bool:
+        try:
+            from llama_index.core.callbacks.schema import CBEventType
+        except ImportError:
+            return False
+        return bool(event_type == CBEventType.LLM)
+
     def on_event_start(
         self,
         event_type: CBEventType,
@@ -88,20 +183,20 @@ class VetchCallbackHandler:
         parent_id: str = "",
         **kwargs: Any,
     ) -> str:
-        """Called when an event starts.
-
-        Args:
-            event_type: Type of event (LLM, EMBEDDING, etc.)
-            payload: Event payload with metadata
-            event_id: Unique event ID
-            parent_id: Parent event ID if nested
-            **kwargs: Additional arguments
-
-        Returns:
-            event_id for tracking
-        """
-        # No action needed on start
+        """Note how many calls Vetch had recorded when an LLM event starts."""
+        if self._is_llm(event_type):
+            counter = counter_for_run()
+            counter.open_runs += 1
+            self._recorded_at_start[event_id] = (counter, counter.calls)
         return event_id
+
+    def _recorded_by_vetch(self, event_id: str) -> bool:
+        started = self._recorded_at_start.pop(event_id, None)
+        if started is None:
+            return False
+        counter, calls_at_start = started
+        counter.open_runs -= 1
+        return counter.calls > calls_at_start
 
     def on_event_end(
         self,
@@ -110,92 +205,41 @@ class VetchCallbackHandler:
         event_id: str = "",
         **kwargs: Any,
     ) -> None:
-        """Called when an event ends.
-
-        This is where we capture usage metadata and calculate energy/carbon.
-
-        Args:
-            event_type: Type of event (LLM, EMBEDDING, etc.)
-            payload: Event payload with metadata
-            event_id: Unique event ID
-            **kwargs: Additional arguments
-        """
-        if not self._vetch_available or not payload:
+        """Record an LLM call from its usage metadata, unless Vetch already has."""
+        if not self._is_llm(event_type):
             return
-
-        # Import here to avoid errors if llama_index not installed
-        try:
-            from llama_index.core.callbacks.schema import CBEventType, EventPayload
-        except ImportError:
-            return
-
-        # Only track LLM events (not embedding, chunking, etc.)
-        if event_type != CBEventType.LLM:
+        if self._recorded_by_vetch(event_id) or not self._vetch_available or not payload:
             return
 
         try:
-            # Extract usage from payload
+            from llama_index.core.callbacks.schema import EventPayload
+
             response = payload.get(EventPayload.RESPONSE)
-            if not response:
+            if response is None:
                 return
-
-            # Get raw response object which has usage
-            raw_response = getattr(response, "raw", None) or response
-
-            # Try to extract usage metadata
-            usage_dict = {}
-            model = None
-
-            # Check for OpenAI-style usage
-            if hasattr(raw_response, "usage"):
-                usage = raw_response.usage
-                usage_dict = {
-                    "text": {
-                        "input_tokens": getattr(usage, "prompt_tokens", 0),
-                        "output_tokens": getattr(usage, "completion_tokens", 0),
-                        "total_tokens": getattr(usage, "total_tokens", 0),
-                    }
-                }
-                model = getattr(raw_response, "model", None)
-
-            # Check for additional_kwargs (sometimes usage is here)
-            elif hasattr(raw_response, "additional_kwargs"):
-                additional = raw_response.additional_kwargs
-                if "usage" in additional:
-                    usage = additional["usage"]
-                    usage_dict = {
-                        "text": {
-                            "input_tokens": usage.get("prompt_tokens", 0),
-                            "output_tokens": usage.get("completion_tokens", 0),
-                            "total_tokens": usage.get("total_tokens", 0),
-                        }
-                    }
-
-            if not usage_dict:
+            found = _usage_from_raw(getattr(response, "raw", None)) or _usage_from_raw(response)
+            if found is None:
                 logger.debug("No usage metadata in LlamaIndex response, skipping Vetch tracking")
                 return
 
-            # Infer provider from model name if available
-            provider = "unknown"
-            if model:
-                model_lower = model.lower()
-                if "gpt" in model_lower or "o1" in model_lower:
-                    provider = "openai"
-                elif "claude" in model_lower:
-                    provider = "anthropic"
-                elif "gemini" in model_lower:
-                    provider = "vertexai"
-
-            # Create Vetch wrapper and capture
             with self._wrap(region=self.region, tags=self.tags, emit=True) as ctx:
                 from vetch.context import get_active_context
 
                 active_ctx = get_active_context()
                 if active_ctx:
+                    inp, out = found["input_tokens"], found["output_tokens"]
                     active_ctx.capture(
-                        model=model or "unknown",
-                        provider=provider,
-                        usage=usage_dict,  # type: ignore[arg-type]
+                        model=found["model"] or "unknown",
+                        provider=found["provider"],
+                        usage={  # type: ignore[arg-type]
+                            "text": {
+                                "input_tokens": inp,
+                                "output_tokens": out,
+                                "total_tokens": inp + out,
+                            }
+                        },
+                        cache_read_tokens=found["cache_read_tokens"],
+                        cache_creation_tokens=found["cache_creation_tokens"],
                         is_stream=False,
                         complete=True,
                     )
@@ -261,6 +305,7 @@ class VetchCallbackHandler:
         self.water_totals_l_by_definition = {}
         self.call_count = 0
         self.events = deque(maxlen=1000)
+        self._recorded_at_start.clear()
 
     def get_summary(self) -> dict[str, Any]:
         """Get summary of aggregated metrics.

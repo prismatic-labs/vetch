@@ -9,7 +9,7 @@ import sys
 from typing import Any
 
 from vetch._instrumentation import hook_method
-from vetch._streams import fail_open_metering
+from vetch._streams import AsyncStreamMixin, BaseStreamWrapper, fail_open_metering
 from vetch.context import get_active_context, mark_call_start
 from vetch.schema import ImageUsage, TextUsage, Usage
 from vetch.wrapper import auto_context_for_instrumented_call
@@ -94,9 +94,77 @@ def _capture_after(
     )
 
 
+class _StreamWrapper(BaseStreamWrapper):
+    """Counts an Ollama stream as it passes; the last chunk carries the totals."""
+
+    def __init__(self, stream: Any, model: str, kwargs: dict[str, Any]) -> None:
+        super().__init__(stream)
+        self._model = model
+        self._n_images = _count_images(kwargs)
+        self._last: Any = None
+
+    def _process_chunk(self, chunk: Any) -> None:
+        if getattr(chunk, "done", False):
+            self._last = chunk
+        text = getattr(chunk, "response", None)
+        if not isinstance(text, str):
+            text = getattr(getattr(chunk, "message", None), "content", None)
+        if isinstance(text, str):
+            self._accumulated_chars += len(text)
+
+    def _capture_to_context(self) -> None:
+        if self._captured:
+            return
+        self._captured = True
+        with auto_context_for_instrumented_call("ollama", model=self._model):
+            ctx = get_active_context()
+            if ctx is None:
+                return
+            usage = (
+                _usage_from_response(self._last, self._n_images)
+                if self._last is not None
+                else None
+            )
+            ctx.capture(
+                model=ctx.attribution_model or self._model,
+                provider="ollama",
+                usage=usage,
+                is_stream=True,
+                accumulated_chars=self._accumulated_chars,
+                complete=self._complete,
+                error=self._error,
+                error_type=self._error_type,
+                warnings=self._stream_warnings(),
+            )
+
+
+class _AsyncStreamWrapper(AsyncStreamMixin, _StreamWrapper):  # type: ignore[misc]
+    """Async variant of ``_StreamWrapper``."""
+
+
+def _model_of(args: tuple[Any, ...], kwargs: dict[str, Any]) -> str:
+    return str(kwargs.get("model") or (args[0] if args else "unknown"))
+
+
+def _capture_error(model: str, exc: Exception) -> None:
+    active = get_active_context()
+    if active is not None:
+        active.capture(
+            model=model,
+            provider="ollama",
+            error=True,
+            error_type=type(exc).__name__,
+            complete=False,
+        )
+
+
 def _metered_call(client: Any, original: Any) -> Any:
     def call(*args: Any, **kwargs: Any) -> Any:
-        model = str(kwargs.get("model") or (args[0] if args else "unknown"))
+        model = _model_of(args, kwargs)
+        if kwargs.get("stream"):
+            mark_call_start()
+            response = original(client, *args, **kwargs)
+            return _StreamWrapper(response, model, kwargs)
         with auto_context_for_instrumented_call("ollama", model=model):
             from vetch.capabilities import stage_request_tools
 
@@ -105,15 +173,32 @@ def _metered_call(client: Any, original: Any) -> Any:
             try:
                 response = original(client, *args, **kwargs)
             except Exception as exc:
-                active = get_active_context()
-                if active is not None:
-                    active.capture(
-                        model=model,
-                        provider="ollama",
-                        error=True,
-                        error_type=type(exc).__name__,
-                        complete=False,
-                    )
+                _capture_error(model, exc)
+                raise
+            _capture_after(model, response, kwargs)
+            return response
+
+    return call
+
+
+def _metered_async_call(client: Any, original: Any) -> Any:
+    async def call(*args: Any, **kwargs: Any) -> Any:
+        from vetch.wrapper import async_auto_context_for_instrumented_call
+
+        model = _model_of(args, kwargs)
+        if kwargs.get("stream"):
+            mark_call_start()
+            response = await original(client, *args, **kwargs)
+            return _AsyncStreamWrapper(response, model, kwargs)
+        async with async_auto_context_for_instrumented_call("ollama", model=model):
+            from vetch.capabilities import stage_request_tools
+
+            stage_request_tools("ollama", kwargs)
+            mark_call_start()
+            try:
+                response = await original(client, *args, **kwargs)
+            except Exception as exc:
+                _capture_error(model, exc)
                 raise
             _capture_after(model, response, kwargs)
             return response
@@ -122,9 +207,16 @@ def _metered_call(client: Any, original: Any) -> Any:
 
 
 def hook_methods(module_name: str, module: Any) -> None:
-    """Hook the client class in ``module`` (see ``vetch._instrumentation``)."""
+    """Hook the client classes in ``module`` (see ``vetch._instrumentation``)."""
     for method_name in ("generate", "chat"):
         hook_method(getattr(module, "Client", None), method_name, _metered_call)
+        hook_method(getattr(module, "AsyncClient", None), method_name, _metered_async_call)
+        # ``ollama.chat`` is a method of a client the SDK created when it was
+        # imported, bound before the hook existed. Bind it again so it sees it.
+        default_client = getattr(module, "_client", None)
+        bound = getattr(module, method_name, None)
+        if default_client is not None and getattr(bound, "__self__", None) is default_client:
+            setattr(module, method_name, getattr(default_client, method_name))
 
 
 def instrument_ollama_module() -> bool:

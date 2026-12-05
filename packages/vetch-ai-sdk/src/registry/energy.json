@@ -2,69 +2,129 @@
   "claude-3-haiku": {
     "active_params_b": 20,
     "architecture": "dense",
-    "basis": "Dense ~20B parameter model, optimized for speed.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-3-haiku. Takes claude-3.5-haiku's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the Haiku measured. A later, cheaper Haiku may use less. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.485,
+        "wh_per_1k_output": 1.454
+      },
+      "medium": {
+        "wh_per_1k_input": 0.979,
+        "wh_per_1k_output": 2.937
+      },
+      "short": {
+        "wh_per_1k_input": 0.855,
+        "wh_per_1k_output": 2.566
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 20,
-    "wh_per_1k_input": 0.028,
-    "wh_per_1k_output": 0.083
+    "total_params_b": 20
   },
   "claude-3-opus": {
     "active_params_b": 175,
     "architecture": "dense",
-    "basis": "Dense ~175B parameter model. Full parameter activation per token.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-3-opus. Takes claude-3.5-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the nearest model measured, so likely low for a larger one. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.47,
+        "wh_per_1k_output": 1.411
+      },
+      "medium": {
+        "wh_per_1k_input": 0.798,
+        "wh_per_1k_output": 2.393
+      },
+      "short": {
+        "wh_per_1k_input": 0.854,
+        "wh_per_1k_output": 2.561
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 175,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "total_params_b": 175
   },
   "claude-3-sonnet": {
     "active_params_b": 70,
     "architecture": "dense",
-    "basis": "Dense ~70B parameter model.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-3-sonnet. Takes claude-3.5-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the nearest Sonnet measured. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.47,
+        "wh_per_1k_output": 1.411
+      },
+      "medium": {
+        "wh_per_1k_input": 0.798,
+        "wh_per_1k_output": 2.393
+      },
+      "short": {
+        "wh_per_1k_input": 0.854,
+        "wh_per_1k_output": 2.561
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 70,
-    "wh_per_1k_input": 0.14,
-    "wh_per_1k_output": 0.42
+    "total_params_b": 70
   },
   "claude-3.5-haiku": {
     "active_params_b": 20,
     "architecture": "dense",
-    "basis": "Estimated. Claude 3.5 Haiku is faster/smaller than 3.5 Sonnet (~20B). Jegham et al. (2025) listed in infrastructure table but did not publish energy figures. Tier 3 \u00b11000%.",
+    "basis": "Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24): 0.975 / 4.464 / 8.01 Wh per query for short / medium / long prompts, including an AWS PUE of 1.14. Registry values are those divided by 1.14 (IT equipment only), split 3:1 output to input. 3.5 Haiku measured higher than 3.5 Sonnet at every prompt size. Vetch applies PUE separately in calculate_carbon().",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.485,
+        "wh_per_1k_output": 1.454
+      },
+      "medium": {
+        "wh_per_1k_input": 0.979,
+        "wh_per_1k_output": 2.937
+      },
+      "short": {
+        "wh_per_1k_input": 0.855,
+        "wh_per_1k_output": 2.566
+      }
+    },
     "quantization": "bf16",
-    "tier": 3,
-    "total_params_b": 20,
-    "wh_per_1k_input": 0.035,
-    "wh_per_1k_output": 0.105
+    "tier": 1,
+    "total_params_b": 20
   },
   "claude-3.5-sonnet": {
     "active_params_b": 70,
     "architecture": "dense",
-    "basis": "Dense ~70B, improved efficiency over Claude 3 Sonnet. No Jegham measurement. Most widely deployed Anthropic model; flagged as priority for Tier upgrade in v0.2.5.",
+    "basis": "Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24): 0.973 / 3.638 / 7.772 Wh per query for short / medium / long prompts, including an AWS PUE of 1.14. Registry values are those divided by 1.14 (IT equipment only), split 3:1 output to input. Vetch applies PUE separately in calculate_carbon().",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.47,
+        "wh_per_1k_output": 1.411
+      },
+      "medium": {
+        "wh_per_1k_input": 0.798,
+        "wh_per_1k_output": 2.393
+      },
+      "short": {
+        "wh_per_1k_input": 0.854,
+        "wh_per_1k_output": 2.561
+      }
+    },
     "quantization": "bf16",
-    "tier": 3,
-    "total_params_b": 70,
-    "wh_per_1k_input": 0.11,
-    "wh_per_1k_output": 0.33
+    "tier": 1,
+    "total_params_b": 70
   },
   "claude-3.7-sonnet": {
     "active_params_b": 70,
     "architecture": "dense",
-    "basis": "Jegham et al. (2025). Jegham-reported medium: 2.781 Wh/1k (post-PUE \u00d71.14, AWS). Ranked highest in eco-efficiency among large models. Registry values divided by 1.14 to store IT equipment energy only (pre-PUE). Vetch applies PUE separately in calculate_carbon(). Source: arXiv:2505.09598",
+    "basis": "Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24): 0.95 / 2.989 / 5.671 Wh per query for short / medium / long prompts, including an AWS PUE of 1.14. Registry values are those divided by 1.14 (IT equipment only), split 3:1 output to input. Updated from an earlier version of the paper (medium was 2.781). Vetch applies PUE separately in calculate_carbon().",
     "prompt_length": {
       "long": {
-        "wh_per_1k_input": 0.334,
-        "wh_per_1k_output": 1.002
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
       },
       "medium": {
-        "wh_per_1k_input": 0.61,
-        "wh_per_1k_output": 1.83
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
       },
       "short": {
-        "wh_per_1k_input": 0.733,
-        "wh_per_1k_output": 2.2
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
       }
     },
     "quantization": "bf16",
@@ -94,162 +154,414 @@
     "total_params_b": 70
   },
   "claude-fable-5": {
-    "basis": "Estimated proxy, not a measurement. Claude Fable 5. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-fable-5. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-fable-5-1": {
-    "basis": "Estimated proxy, not a measurement. Claude Fable 5.1. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-fable-5-1. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-fable-5-2": {
-    "basis": "Estimated proxy, not a measurement. Claude Fable 5.2. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-fable-5-2. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-haiku-4-5": {
     "active_params_b": 20,
     "architecture": "dense",
-    "basis": "Estimated. Claude Haiku 4.5 (claude-haiku-4-5-20251001). No Jegham measurement. Proxied from claude-3.5-haiku energy values as the nearest lightweight Anthropic class. Tier 3 \u00b11000%.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-haiku-4-5. Takes claude-3.5-haiku's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the Haiku measured. A later, cheaper Haiku may use less. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.485,
+        "wh_per_1k_output": 1.454
+      },
+      "medium": {
+        "wh_per_1k_input": 0.979,
+        "wh_per_1k_output": 2.937
+      },
+      "short": {
+        "wh_per_1k_input": 0.855,
+        "wh_per_1k_output": 2.566
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 20,
-    "wh_per_1k_input": 0.035,
-    "wh_per_1k_output": 0.105
+    "total_params_b": 20
   },
   "claude-haiku-5-5": {
-    "basis": "Estimated proxy, not a measurement. Claude Haiku 5.5. No published energy figures or Jegham measurement. Proxied from claude-haiku-4-5 (nearest same-vendor row). Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.035,
-    "wh_per_1k_output": 0.105
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-haiku-5-5. Takes claude-3.5-haiku's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the Haiku measured. A later, cheaper Haiku may use less. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.485,
+        "wh_per_1k_output": 1.454
+      },
+      "medium": {
+        "wh_per_1k_input": 0.979,
+        "wh_per_1k_output": 2.937
+      },
+      "short": {
+        "wh_per_1k_input": 0.855,
+        "wh_per_1k_output": 2.566
+      }
+    },
+    "tier": 3
   },
   "claude-mythos-5": {
-    "basis": "Estimated proxy, not a measurement. Claude Mythos 5. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-mythos-5. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-mythos-5-1": {
-    "basis": "Estimated proxy, not a measurement. Claude Mythos 5.1. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-mythos-5-1. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-mythos-5-2": {
-    "basis": "Estimated proxy, not a measurement. Claude Mythos 5.2. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Fable and Mythos sit above Opus in Anthropic's range and no row covers that class, so actual energy may be higher. Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-mythos-5-2. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-opus-4": {
-    "basis": "Estimated proxy, not a measurement. Claude Opus 4. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-opus-4. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-opus-4-1": {
-    "basis": "Estimated proxy, not a measurement. Claude Opus 4.1. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-opus-4-1. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-opus-4-5": {
     "active_params_b": 175,
     "architecture": "dense",
-    "basis": "Estimated. Claude Opus 4.5. No published energy figures or Jegham measurement. Proxied from claude-3-opus (nearest Opus-class entry). Tier 3 \u00b11000%.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-opus-4-5. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 175,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "total_params_b": 175
   },
   "claude-opus-4-6": {
     "active_params_b": 175,
     "architecture": "dense",
-    "basis": "Estimated. Claude Opus 4.6. No published energy figures or Jegham measurement. Proxied from claude-3-opus (nearest Opus-class entry). Tier 3 \u00b11000%.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-opus-4-6. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 175,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "total_params_b": 175
   },
   "claude-opus-4-7": {
     "active_params_b": 175,
     "architecture": "dense",
-    "basis": "Estimated. Claude Opus 4.7. No published energy figures or Jegham measurement. Proxied from claude-3-opus (nearest Opus-class entry). Tier 3 \u00b11000%.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-opus-4-7. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 175,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "total_params_b": 175
   },
   "claude-opus-4-8": {
     "active_params_b": 175,
     "architecture": "dense",
-    "basis": "Estimated. Claude Opus 4.8. No published energy figures or Jegham measurement. Proxied from claude-3-opus (nearest Opus-class entry). Tier 3 \u00b11000%.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-opus-4-8. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 175,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "total_params_b": 175
   },
   "claude-opus-5": {
-    "basis": "Estimated proxy, not a measurement. Claude Opus 5. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-opus-5. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-opus-5-5": {
-    "basis": "Estimated proxy, not a measurement. Claude Opus 5.5. No published energy figures or Jegham measurement. Proxied from claude-opus-4-8 (nearest same-vendor row). Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.32,
-    "wh_per_1k_output": 0.92
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-opus-5-5. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the largest Anthropic model measured, so likely low for a larger model. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-sonnet-4": {
     "active_params_b": 70,
     "architecture": "dense",
-    "basis": "Estimated. Claude Sonnet 4 (distinct from Claude 3.5 Sonnet). No Jegham measurement. Proxied from Claude 3.5 Sonnet values (similar architecture class and pricing). Tier 3 \u00b11000%.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-sonnet-4. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the most recent Sonnet measured. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 70,
-    "wh_per_1k_input": 0.11,
-    "wh_per_1k_output": 0.33
+    "total_params_b": 70
   },
   "claude-sonnet-4-5": {
     "active_params_b": 70,
     "architecture": "dense",
-    "basis": "Estimated. Claude Sonnet 4.5. No published energy figures or Jegham measurement. Proxied from claude-sonnet-4 (same Sonnet class). Efficiency direction vs Sonnet 4 is uncertain. Tier 3 \u00b11000%.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-sonnet-4-5. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the most recent Sonnet measured. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 70,
-    "wh_per_1k_input": 0.11,
-    "wh_per_1k_output": 0.33
+    "total_params_b": 70
   },
   "claude-sonnet-4-6": {
     "active_params_b": 70,
     "architecture": "dense",
-    "basis": "Estimated. Claude Sonnet 4.6 (claude-sonnet-4-6). No published energy figures or Jegham measurement. Proxied from claude-sonnet-4 (same Sonnet class). Efficiency direction vs Sonnet 4 is uncertain. Tier 3 \u00b11000%.",
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-sonnet-4-6. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the most recent Sonnet measured. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
     "quantization": "bf16",
     "tier": 3,
-    "total_params_b": 70,
-    "wh_per_1k_input": 0.11,
-    "wh_per_1k_output": 0.33
+    "total_params_b": 70
   },
   "claude-sonnet-5": {
-    "basis": "Estimated proxy, not a measurement. Claude Sonnet 5. No published energy figures or Jegham measurement. Proxied from claude-sonnet-4-6 (nearest same-vendor row). Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.11,
-    "wh_per_1k_output": 0.33
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-sonnet-5. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the most recent Sonnet measured. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "claude-sonnet-5-5": {
-    "basis": "Estimated proxy, not a measurement. Claude Sonnet 5.5. No published energy figures or Jegham measurement. Proxied from claude-sonnet-4-6 (nearest same-vendor row). Tier 3 \u00b11000%.",
-    "tier": 3,
-    "wh_per_1k_input": 0.11,
-    "wh_per_1k_output": 0.33
+    "basis": "Estimated proxy, not a measurement. No published energy figure for claude-sonnet-5-5. Takes claude-3.7-sonnet's measured values (Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24)), the most recent Sonnet measured. Tier 3.",
+    "prompt_length": {
+      "long": {
+        "wh_per_1k_input": 0.343,
+        "wh_per_1k_output": 1.029
+      },
+      "medium": {
+        "wh_per_1k_input": 0.655,
+        "wh_per_1k_output": 1.966
+      },
+      "short": {
+        "wh_per_1k_input": 0.833,
+        "wh_per_1k_output": 2.5
+      }
+    },
+    "tier": 3
   },
   "deepseek-r1": {
     "active_params_b": 37,
@@ -834,12 +1146,20 @@
   "llama-3-70b": {
     "active_params_b": 70,
     "architecture": "dense",
-    "basis": "Dense 70B. Meta published training energy reverse-scaled for inference.",
+    "basis": "Jegham et al. (2025), arXiv:2505.09598v6, Table 4 (revised 2025-11-24): 0.861 / 2.871 Wh per query for short / medium prompts, including an AWS PUE of 1.14. Registry values are those divided by 1.14 (IT equipment only), split 3:1 output to input. No long-prompt figure, so long prompts use the medium one. Vetch applies PUE separately in calculate_carbon().",
+    "prompt_length": {
+      "medium": {
+        "wh_per_1k_input": 0.63,
+        "wh_per_1k_output": 1.889
+      },
+      "short": {
+        "wh_per_1k_input": 0.755,
+        "wh_per_1k_output": 2.266
+      }
+    },
     "quantization": "bf16",
-    "tier": 3,
-    "total_params_b": 70,
-    "wh_per_1k_input": 0.12,
-    "wh_per_1k_output": 0.3
+    "tier": 1,
+    "total_params_b": 70
   },
   "llama-3.1-405b": {
     "active_params_b": 405,

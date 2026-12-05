@@ -134,6 +134,11 @@ class TestExtractUsage:
 class TestExtractModel:
     """Test extract_model function - the critical normalization logic."""
 
+    def test_reads_model_version_as_the_sdk_reports_it(self):
+        response = Mock(spec=["model_version"])
+        response.model_version = "gemini-2.5-pro"
+        assert extract_model(response) == "gemini-2.5-pro"
+
     def test_extracts_model_name(self):
         """Test extracting model name from response."""
         response = Mock()

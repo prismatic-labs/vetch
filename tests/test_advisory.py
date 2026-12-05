@@ -379,7 +379,7 @@ class TestZombieDetection:
         stats = SessionStats()
         outputs = output_tokens or [100, 102, 99, 101, 100, 98]
         inputs = input_tokens or [500] * len(outputs)
-        for in_tok, out_tok in zip(inputs, outputs):
+        for in_tok, out_tok in zip(inputs, outputs, strict=False):
             stats.update({
                 "model": "gpt-4o",
                 "usage": {

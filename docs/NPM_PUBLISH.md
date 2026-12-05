@@ -84,7 +84,7 @@ Send:
 
 1. **Install:** `npm install @prismatic-labs/vetch-ai-sdk ai @ai-sdk/openai` (peers as in package README).
 2. **Quickstart:** [QUICKSTART-VERCEL.md](../QUICKSTART-VERCEL.md)
-3. **Scope (honest):** [SCOPE-v0.8.0-vercel.md](./SCOPE-v0.8.0-vercel.md) - observe + advise, not stall kill in JS.
+3. **Scope:** [Current Limits](../packages/vetch-ai-sdk/README.md#current-limits): observe and advise, no stall kill in JS.
 4. **Reference app:** [packages/vetch-ai-sdk/examples/nextjs-app-router](../packages/vetch-ai-sdk/examples/nextjs-app-router/README.md)
 
 Env vars for production:

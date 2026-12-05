@@ -358,7 +358,13 @@ class VetchContext:
         if self.region is None and parent is not None:
             self.region = parent.region
 
-        # Merge tags (inner overrides parent)
+        # Merge tags: global, then the enclosing Session's, then the parent
+        # context's, then this call's (inner overrides outer).
+        from vetch.session import get_active_session
+
+        session = get_active_session()
+        if session is not None and session.tags:
+            self.tags.update(session.tags)
         if parent is not None and parent.tags:
             self.tags.update(parent.tags)
         if tags:
@@ -927,6 +933,38 @@ class VetchContext:
             if billing_tier and "batch" not in billing_tier.lower():
                 billing_tier = f"{billing_tier} (batch 50% discount)"
 
+        # The mode the provider reports it served and billed the call in (flex,
+        # fast, batch, US-only inference) and server-side tool fees.
+        price_mode = captured.price_mode if captured is not None else None
+        service_tier: str | None = None
+        tool_cost_usd: float | None = None
+        if price_mode:
+            service_tier = price_mode.get("service_tier") or price_mode.get("speed")
+        if price_mode and cost_usd is not None:
+            from vetch.calculation import price_mode_adjustment
+
+            factor, labels, mode_warnings, tool_fees = price_mode_adjustment(
+                model, provider, price_mode
+            )
+            all_warnings.extend(mode_warnings)
+            if factor is None:
+                cost_usd = cost_in_usd = cost_out_usd = cache_cost_saving_usd = None
+                cost_cache_write_usd = cost_cache_read_usd = 0.0
+                billing_tier = "none"
+            else:
+                cost_usd *= factor
+                cost_in_usd = cost_in_usd * factor if cost_in_usd is not None else None
+                cost_out_usd = cost_out_usd * factor if cost_out_usd is not None else None
+                cost_cache_write_usd *= factor
+                cost_cache_read_usd *= factor
+                if cache_cost_saving_usd is not None:
+                    cache_cost_saving_usd *= factor
+                if tool_fees:
+                    tool_cost_usd = tool_fees
+                    cost_usd += tool_fees
+                if labels:
+                    billing_tier = f"{billing_tier} ({', '.join(labels)})"
+
         # v0.4.0: Derive explicit p5/p95 bounds from the existing uncertainty %.
         # No new modelling — just expose the uncertainty band as absolute
         # numbers so downstream tooling (dashboards, compliance reports)
@@ -998,6 +1036,8 @@ class VetchContext:
                 cost_cache_read_usd if cost_cache_read_usd > 0 else None
             ),
             billing_tier=billing_tier,
+            service_tier=service_tier,
+            estimated_cost_tools_usd=tool_cost_usd,
             signal_quality=signal_quality,
             energy_tier=energy_tier,
             energy_uncertainty_pct=energy_uncertainty_pct,
@@ -1117,9 +1157,13 @@ class VetchContext:
         except Exception:
             pass  # Fail-open: budget checks never block
 
-        # Emit to configured output (unless quiet mode)
+        # Emit to configured output (unless quiet mode). A failure here must not
+        # keep the call out of storage, the session and its circuit breaker.
         if self._emit:
-            emit_event(self._event)
+            try:
+                emit_event(self._event)
+            except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
+                logger.warning("Vetch could not emit an event (%s); it is still recorded", e)
 
         # Local Storage (The Black Box Recorder)
         try:

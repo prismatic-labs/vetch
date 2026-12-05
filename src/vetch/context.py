@@ -13,9 +13,10 @@ from __future__ import annotations
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from vetch.schema import CapabilityRef, EnergyOverride, Usage
@@ -86,6 +87,9 @@ class CapturedCall:
     # Set when the provider wrapper estimated the output tokens itself
     # ("tiktoken" / "char_ratio"), e.g. for a stream that was cut short.
     usage_estimation_method: str | None = None
+    # How the provider says it served and billed the call: service tier, speed,
+    # inference location, server-side tool use. See price_mode_adjustment().
+    price_mode: dict[str, Any] | None = None
     # Model to attribute the call to after a stall reroute.
     attribution_model: str | None = None
     # Measured request latency, or None if the provider wrapper did not mark a
@@ -209,6 +213,7 @@ class TrackingContext:
         capabilities_invoked: list[CapabilityRef] | None = None,
         tool_schema_tokens: dict[str, int] | None = None,
         usage_estimation_method: str | None = None,
+        price_mode: dict[str, Any] | None = None,
     ) -> None:
         """Capture metadata from an LLM call.
 
@@ -266,6 +271,7 @@ class TrackingContext:
             capabilities_invoked=capabilities_invoked,
             tool_schema_tokens=tool_schema_tokens,
             usage_estimation_method=usage_estimation_method,
+            price_mode=price_mode or None,
             attribution_model=self.attribution_model,
         )
         self.attribution_model = None  # Applies to one rerouted call only.

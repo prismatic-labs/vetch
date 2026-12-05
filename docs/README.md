@@ -21,11 +21,6 @@ Start with the [project README](../README.md) for the overview and quick start. 
 
 - [../src/vetch/registry/PROVENANCE.md](../src/vetch/registry/PROVENANCE.md): registry format and sourcing rules for energy/pricing data
 
-## Design notes and internal
+## Publishing
 
-These track in-progress work and release history rather than documenting stable behavior.
-
-- [capability-observability-plan.md](capability-observability-plan.md) / [capability-observability-build.md](capability-observability-build.md): design and build notes for tool/capability observability
-- [evaluation-follow-through-plan.md](evaluation-follow-through-plan.md): evaluation follow-through plan
-- [vercel-ai-sdk-poc.md](vercel-ai-sdk-poc.md), [SCOPE-v0.8.0-vercel.md](SCOPE-v0.8.0-vercel.md), [NPM_PUBLISH.md](NPM_PUBLISH.md): Vercel AI SDK scope and publishing
-- [V0.8.0_PRODUCTION_FIXES_RECEIPT.md](V0.8.0_PRODUCTION_FIXES_RECEIPT.md): v0.8.0 production-fix record
+- [NPM_PUBLISH.md](NPM_PUBLISH.md): how the Vercel AI SDK package is published

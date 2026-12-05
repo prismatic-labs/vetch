@@ -572,7 +572,7 @@ def explore_scenarios(
         use_cases = ["Generic workload"] * len(median_tokens)
 
     scenarios = []
-    for name, tokens, use_case in zip(scenario_names, median_tokens, use_cases):
+    for name, tokens, use_case in zip(scenario_names, median_tokens, use_cases, strict=False):
         calibration = calibrate_from_measurement(
             measurement_wh=measurement_wh,
             pue=pue,

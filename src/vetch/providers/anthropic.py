@@ -303,6 +303,29 @@ def _after_create(result: Any, *args: Any, **kwargs: Any) -> None:
     _capture_message(result, kwargs)
 
 
+def _price_mode(usage: Any, server_tool_use: Any = None) -> dict[str, Any] | None:
+    """Speed, location, tier and web searches, as Anthropic's usage reports them."""
+    if usage is None:
+        return None
+    mode: dict[str, Any] = {}
+    for name in ("service_tier", "speed", "inference_geo"):
+        value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+        if isinstance(value, str) and value:
+            mode[name] = value
+    tools = server_tool_use if server_tool_use is not None else getattr(
+        usage, "server_tool_use", None
+    )
+    # Older SDKs keep fields they do not know about as plain dicts.
+    searches = (
+        tools.get("web_search_requests")
+        if isinstance(tools, dict)
+        else getattr(tools, "web_search_requests", None)
+    )
+    if isinstance(searches, int) and searches > 0:
+        mode["web_search_requests"] = searches
+    return mode or None
+
+
 def _capture_message(
     message: Any,
     kwargs: dict[str, Any],
@@ -381,6 +404,7 @@ def _capture_message(
             visible_output_chars=visible_chars,
             usage_estimation_method=estimation_method,
             finish_reason=finish_reason,
+            price_mode=_price_mode(getattr(message, "usage", None)),
             **cap_kwargs,
         )
 
@@ -417,6 +441,7 @@ class StreamWrapper(BaseStreamWrapper):
         # Non-whitespace count. This matches _extract_visible_chars without
         # storing streamed output content.
         self._visible_chars = 0
+        self._price_mode: dict[str, Any] | None = None
         self._model = "unknown"
         self._model_hint = model_hint
         self._is_thinking = is_thinking
@@ -486,6 +511,10 @@ class StreamWrapper(BaseStreamWrapper):
         cache_create_1h = _extract_cache_creation_1h(usage)
         if cache_create_1h is not None:
             self._cache_creation_1h_tokens = cache_create_1h
+        # Later events repeat or update these; keep the latest of each.
+        mode = _price_mode(usage)
+        if mode:
+            self._price_mode = {**(self._price_mode or {}), **mode}
 
     def _capture_to_context(self) -> None:
         if self._captured:
@@ -558,6 +587,7 @@ class StreamWrapper(BaseStreamWrapper):
                 cache_creation_1h_tokens=self._cache_creation_1h_tokens,
                 accumulated_tik_tokens=self._tik_token_count,
                 content_type_hint=self._content_type_hint(),
+                price_mode=self._price_mode,
                 usage_estimation_method=estimation_method,
                 finish_reason=self._stop_reason,
                 **cap_kwargs,

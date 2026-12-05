@@ -14,6 +14,7 @@ from __future__ import annotations
 import atexit
 import json
 import logging
+import os
 import queue
 import sqlite3
 import threading
@@ -49,7 +50,7 @@ _DEFAULT_RAW_RETENTION_DAYS = 90
 class _StoredEvent:
     event_row: tuple[Any, ...]
     aggregate_rows: tuple[
-        tuple[str, str, str, int, int, int, float, float, float, float, float, float],
+        tuple[str, str, str, int, int, int, float, float, float, float, float, float, int],
         ...,
     ]
 
@@ -60,6 +61,30 @@ _writer_thread: threading.Thread | None = None
 _writer_lock = threading.Lock()
 _atexit_registered = False
 _writes_since_maintenance = 0
+
+
+_inherited_connections: list[sqlite3.Connection] = []
+
+
+def _after_fork_in_child() -> None:
+    """Give a forked child its own connection, queue, thread and locks.
+
+    SQLite forbids using a connection across fork(), and a thread or a held lock
+    does not come along either. The parent's connection is kept, unused, so that
+    closing it here cannot disturb the parent's.
+    """
+    global _connection_pool, _connection_lock, _write_queue, _writer_thread, _writer_lock
+    if _connection_pool is not None:
+        _inherited_connections.append(_connection_pool)
+    _connection_pool = None
+    _connection_lock = threading.Lock()
+    _write_queue = None
+    _writer_thread = None
+    _writer_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def _get_connection() -> sqlite3.Connection:
@@ -221,6 +246,7 @@ def _init_db() -> None:
                 cache_cost_saving_usd REAL NOT NULL DEFAULT 0.0,
                 cache_energy_saving_wh REAL NOT NULL DEFAULT 0.0,
                 cache_carbon_saving_g REAL NOT NULL DEFAULT 0.0,
+                unpriced_requests INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (day, dimension, value)
             )
         """)
@@ -292,6 +318,12 @@ def _migrate_db() -> None:
             conn.execute(
                 "ALTER TABLE daily_usage ADD COLUMN "
                 "cache_carbon_saving_g REAL NOT NULL DEFAULT 0.0"
+            )
+        # v0.13.1: calls with no known price, so totals can say what they leave out
+        if "unpriced_requests" not in daily_cols:
+            conn.execute(
+                "ALTER TABLE daily_usage ADD COLUMN "
+                "unpriced_requests INTEGER NOT NULL DEFAULT 0"
             )
 
         # v0.7.0: interventions table
@@ -518,22 +550,27 @@ def _prepare_stored_event(event: InferenceEvent) -> _StoredEvent:
     cache_cost_saving = _float_or_zero(event.get("cache_cost_saving_usd"))
     cache_energy_saving = _float_or_zero(event.get("cache_energy_saving_wh"))
     cache_carbon_saving = _float_or_zero(event.get("cache_carbon_saving_g"))
+    from vetch.schema import is_unpriced
+
+    unpriced = 1 if is_unpriced(event) else 0
 
     aggregate_rows: list[
-        tuple[str, str, str, int, int, int, float, float, float, float, float, float]
+        tuple[str, str, str, int, int, int, float, float, float, float, float, float, int]
     ] = [
         (
             day, "all", "all", 1, input_tokens, output_tokens, energy_wh, carbon_g,
             cost_usd, cache_cost_saving, cache_energy_saving, cache_carbon_saving,
+            unpriced,
         ),
         (
             day, "model", model, 1, input_tokens, output_tokens, energy_wh, carbon_g,
             cost_usd, cache_cost_saving, cache_energy_saving, cache_carbon_saving,
+            unpriced,
         ),
         (
             day, "provider", provider, 1, input_tokens, output_tokens, energy_wh,
             carbon_g, cost_usd, cache_cost_saving, cache_energy_saving,
-            cache_carbon_saving,
+            cache_carbon_saving, unpriced,
         ),
     ]
     for key, value in tags_dict.items():
@@ -552,6 +589,7 @@ def _prepare_stored_event(event: InferenceEvent) -> _StoredEvent:
                     cache_cost_saving,
                     cache_energy_saving,
                     cache_carbon_saving,
+                    unpriced,
                 )
             )
 
@@ -596,8 +634,9 @@ def _insert_stored_event(cursor: sqlite3.Cursor, stored: _StoredEvent) -> None:
         INSERT INTO daily_usage (
             day, dimension, value, requests, input_tokens, output_tokens,
             energy_wh, carbon_g, cost_usd,
-            cache_cost_saving_usd, cache_energy_saving_wh, cache_carbon_saving_g
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            cache_cost_saving_usd, cache_energy_saving_wh, cache_carbon_saving_g,
+            unpriced_requests
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(day, dimension, value) DO UPDATE SET
             requests = requests + excluded.requests,
             input_tokens = input_tokens + excluded.input_tokens,
@@ -607,7 +646,8 @@ def _insert_stored_event(cursor: sqlite3.Cursor, stored: _StoredEvent) -> None:
             cost_usd = cost_usd + excluded.cost_usd,
             cache_cost_saving_usd = cache_cost_saving_usd + excluded.cache_cost_saving_usd,
             cache_energy_saving_wh = cache_energy_saving_wh + excluded.cache_energy_saving_wh,
-            cache_carbon_saving_g = cache_carbon_saving_g + excluded.cache_carbon_saving_g
+            cache_carbon_saving_g = cache_carbon_saving_g + excluded.cache_carbon_saving_g,
+            unpriced_requests = unpriced_requests + excluded.unpriced_requests
         """,
         stored.aggregate_rows,
     )
@@ -875,15 +915,35 @@ def query_usage(
 
         summary.by_tag = tag_stats
 
-    # If raw events returned nothing (likely compacted) but daily_usage has data,
-    # fall back to daily aggregates. This must run outside _connection_lock
-    # because query_daily_usage() also acquires it.
-    if summary.total_requests == 0:
+    # Raw events are kept for 90 days by default; the daily aggregates keep the
+    # totals for good. If the window reaches back past the oldest raw event and the
+    # aggregates have calls there, they are the complete answer. This must run
+    # outside _connection_lock because query_daily_usage() also acquires it.
+    if summary.total_requests == 0 or _compacted_within(start, end):
         daily = query_daily_usage(start=start, end=end, model=model, tag_filter=tags)
         if daily.total_requests > 0:
             return daily
 
     return summary
+
+
+def _compacted_within(start: datetime, end: datetime) -> bool:
+    """True if some of this window's calls survive only as daily aggregates."""
+    conn = _get_connection()
+    with _connection_lock:
+        oldest = conn.execute("SELECT MIN(timestamp) FROM events").fetchone()[0]
+        if not oldest:
+            return False
+        oldest_day = str(oldest)[:10]
+        start_day = start.date().isoformat()
+        if start_day >= oldest_day:
+            return False
+        row = conn.execute(
+            "SELECT 1 FROM daily_usage WHERE dimension = 'all' AND day >= ? AND day < ? "
+            "AND day <= ? LIMIT 1",
+            (start_day, oldest_day, end.date().isoformat()),
+        ).fetchone()
+        return row is not None
 
 
 def query_events(
@@ -1006,7 +1066,8 @@ def query_daily_usage(
                     COALESCE(SUM(cost_usd), 0.0) as total_cost_usd,
                     COALESCE(SUM(cache_cost_saving_usd), 0.0) as total_cache_cost_saving_usd,
                     COALESCE(SUM(cache_energy_saving_wh), 0.0) as total_cache_energy_saving_wh,
-                    COALESCE(SUM(cache_carbon_saving_g), 0.0) as total_cache_carbon_saving_g
+                    COALESCE(SUM(cache_carbon_saving_g), 0.0) as total_cache_carbon_saving_g,
+                    COALESCE(SUM(unpriced_requests), 0) as unpriced_requests
                 FROM daily_usage
                 WHERE day BETWEEN ? AND ?
                   AND dimension = ?
@@ -1026,7 +1087,8 @@ def query_daily_usage(
                     COALESCE(SUM(cost_usd), 0.0) as total_cost_usd,
                     COALESCE(SUM(cache_cost_saving_usd), 0.0) as total_cache_cost_saving_usd,
                     COALESCE(SUM(cache_energy_saving_wh), 0.0) as total_cache_energy_saving_wh,
-                    COALESCE(SUM(cache_carbon_saving_g), 0.0) as total_cache_carbon_saving_g
+                    COALESCE(SUM(cache_carbon_saving_g), 0.0) as total_cache_carbon_saving_g,
+                    COALESCE(SUM(unpriced_requests), 0) as unpriced_requests
                 FROM daily_usage
                 WHERE day BETWEEN ? AND ?
                   AND dimension = 'all'
@@ -1045,6 +1107,7 @@ def query_daily_usage(
             summary.total_cache_cost_saving_usd = float(totals_row["total_cache_cost_saving_usd"])
             summary.total_cache_energy_saving_wh = float(totals_row["total_cache_energy_saving_wh"])
             summary.total_cache_carbon_saving_g = float(totals_row["total_cache_carbon_saving_g"])
+            summary.unpriced_requests = int(totals_row["unpriced_requests"])
 
         if filter_dim == "model" and filter_val is not None:
             summary.by_model[filter_val] = {

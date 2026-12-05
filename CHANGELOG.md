@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-05
+
+### Removed
+
+- **Python 3.9**, which reached end of life in October 2025. Vetch needs Python
+  3.10 or newer. On 3.9, pip keeps installing 0.12.0.
+
 ### Fixed: following the docs recorded nothing
 
 `tests/test_first_use.py` now runs the README and Quickstart snippets as written,
@@ -102,6 +109,71 @@ only tested mocked clients.
   cache components. Video calls were not marked `multimodal`.
 - A loop that swallows `StallDetected` exported the advisory once per refused call.
 
+### Fixed: events lost on the way
+
+- **`VETCH_ENDPOINT`:** a short script delivered 1 of its last 50 events, and a
+  forked worker (gunicorn `--preload`, Celery) none. Queued events are now sent
+  at exit, for up to 5 seconds, and a forked process starts its own sender. A fork
+  at the wrong moment could also deadlock the child.
+- **OTLP export** no longer sets the global tracer and meter providers, which took
+  tracing over from the host application and made its own setup fail. Its worker
+  also survives a fork.
+- **Local storage** gives a forked process its own SQLite connection. `vetch
+  report` over more than the 90 days of raw events read only the last 90; it now
+  uses the daily totals, which also count calls with no known price.
+- **"Quiet" mode** printed every event into the application's logs when it
+  configured the root logger (`logging.basicConfig()`). Vetch's event logger no
+  longer passes events on, and a reconfigure removes only its own handlers.
+- **A UUID or number as a tag value** made the event impossible to write, and the
+  call was then also missing from the session and its circuit breaker. Tag values
+  are now text, and a failure to emit no longer stops the rest.
+- **Calls from a `ThreadPoolExecutor`** inside a `Session` or `wrap()` belong to
+  it. A plain `threading.Thread` still does not.
+- **Session tags** now reach each event, as the docs said.
+
+### Fixed: calls missed or mispriced
+
+- **Gemini:** non-streaming calls were recorded as model `unknown` with no cost.
+  Cached tokens (`cached_content_token_count`) are now read, for Vertex AI too.
+- **Ollama:** streams recorded 0 tokens, `AsyncClient` was not metered, and neither
+  were the module functions `ollama.chat()` and `ollama.generate()`.
+- **Price modes:** OpenAI Flex and Fast (Priority), and Anthropic Batch, fast mode,
+  US-only inference and web search fees, are applied when the provider reports
+  them, from the multipliers on the providers' pricing pages. A mode with no
+  published price for that model leaves the cost blank. New event fields:
+  `service_tier` and `estimated_cost_tools_usd`.
+- **Cached tokens on a model with no published cached price** were priced at an
+  assumed 10% of input. They are now priced at the full input rate, an upper
+  bound, with a warning.
+
+### Fixed: integrations
+
+- **LlamaIndex:** the handler raised `AttributeError` on every call, in every
+  LlamaIndex version, because it did not inherit LlamaIndex's base class. It also
+  no longer records zero tokens for a stream, reads Anthropic-style usage, and
+  prices cached tokens.
+- **LangChain:** cached tokens were billed at the full input price (2.3 to 2.8x
+  too high in a cached agent loop).
+- **MCP:** every resource failed with `'AnyUrl' object has no attribute
+  'startswith'`. `vetch_session_stats` and `vetch_check_budget` reported the
+  server's own empty process; they now read the application's stored calls and
+  say so when there are none. The server reports Vetch's version, not the MCP
+  SDK's.
+
+### Changed: energy figures
+
+- Claude 3.5 Sonnet, Claude 3.5 Haiku and Llama 3 70B now use the measurements in
+  Jegham et al. v6 (Tier 1). The registry had them 6 to 28 times lower, outside its
+  own uncertainty band. Claude 3.7 Sonnet is updated to v6.
+- Every estimated (Tier 3) Claude row now takes the measured values of its nearest
+  measured sibling, so Claude energy figures rise several-fold. The Haiku proxies
+  follow 3.5 Haiku, which the paper measured above 3.5 Sonnet.
+- `vetch compare` shows each row's tier, and neither it nor the MCP
+  `vetch_compare` names a greenest model across measured and estimated figures.
+  Small costs show their digits (`$0.00027`, not `$0.00`).
+- registry/PROVENANCE.md said Jegham's figures exclude datacenter overhead. They
+  include it; the registry has always divided it out.
+
 ### Changed
 
 - **`estimated_cost_usd` is `None` when the price is not known**, with
@@ -124,6 +196,16 @@ only tested mocked clients.
   `src/vetch/registry/PROVENANCE.md`.
 - CI runs the real provider SDKs at both ends of the supported range, and the test
   suite no longer writes to the developer's `~/.vetch`.
+- `VETCH_OUTPUT=logging` sends events to the application's own logging setup.
+  `VETCH_THREAD_CONTEXT=false` stops thread-pool work inside a `Session` or `wrap()`
+  from belonging to it.
+- Event fields `service_tier` and `estimated_cost_tools_usd`.
+
+### Security
+
+- Error messages and pre-filled issue links now redact current API key formats
+  (`sk-proj-`, `sk-svcacct-`, `sk-ant-`, Google `AIza`, and others), not only the
+  old `sk-` keys.
 
 ## [0.12.0] - 2026-09-08
 

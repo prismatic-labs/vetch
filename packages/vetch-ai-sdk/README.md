@@ -57,13 +57,13 @@ Publish: [`docs/NPM_PUBLISH.md`](../../docs/NPM_PUBLISH.md). Next.js reference: 
   in lockstep via `python scripts/sync_ai_sdk_registries.py` (CI enforces parity).
 - Live grid lookups are not performed in this package. Region-aware fallback intensities from `global_averages.json` are used, with `signal_quality: "blind"` when a region is supplied and `"unknown"` without one.
 - There is no local SQLite storage path; send events to a collector with `createFetchEmitter` or a custom emitter.
-- No stall kill/reroute intervention (advisories only). See [`docs/SCOPE-v0.8.0-vercel.md`](../../docs/SCOPE-v0.8.0-vercel.md).
+- No stall kill/reroute intervention (advisories only).
 
 ## Why this belongs in the AI SDK layer
 
 Provider wrappers can see provider responses, but they usually cannot see the application protocol. AI SDK middleware can also observe request-level metadata from `providerOptions`, which means an app can tell Vetch when a workflow expected tool progress, retrieval progress, or a terminal tool call.
 
-That closes one of the current Kudzu gaps: calls can spend plenty of output tokens while failing to make protocol progress, yet look normal from a raw provider response alone.
+That closes a gap: calls can spend plenty of output tokens while failing to make protocol progress, yet look normal from a raw provider response alone.
 
 ## API
 

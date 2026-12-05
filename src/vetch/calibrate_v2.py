@@ -80,7 +80,7 @@ IDLE_DRIFT_FLAG_PCT = 15.0
 #   |idle_after - idle_before| x row_duration / row_energy
 # Measured across every shipped record: H100 0.32-2.13%, clean Apple Silicon
 # runs 0.24-2.31%, and the one Apple Silicon run whose decode coefficient came
-# out 19% wrong scores 40.2%. See kudzu/DIARY.md.
+# out 19% wrong scores 40.2%.
 MAX_IDLE_UNCERTAINTY_ROW_SHARE_PCT = 10.0
 # A batched record skips nested-OLS identifiability only. It never skips
 # provenance sanity, so it must still look like something a real run produced.
@@ -363,7 +363,7 @@ def detect_residuals_structured(
 
     for factor in ("n_images", "output_bucket"):
         groups: dict[Any, list[float]] = {}
-        for run, residual in zip(runs, residuals):
+        for run, residual in zip(runs, residuals, strict=False):
             groups.setdefault(_group_key(run, factor), []).append(float(residual))
         if len(groups) < 2:
             continue

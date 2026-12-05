@@ -127,7 +127,10 @@ type AliasRegistry = Record<string, string>;
 type WueRegistry = Record<string, WueEntry>;
 
 const ENERGY = energyJson as EnergyRegistry;
-const PRICING = pricingJson as PricingRegistry;
+// Keys starting with "_" are metadata (such as _tool_fees), not models.
+const PRICING = Object.fromEntries(
+  Object.entries(pricingJson as Record<string, unknown>).filter(([key]) => !key.startsWith("_")),
+) as PricingRegistry;
 const ALIASES = aliasesJson as AliasRegistry;
 const WUE_REGISTRY_WARNINGS: string[] = [];
 const WUE = Object.fromEntries(

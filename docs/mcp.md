@@ -33,17 +33,19 @@ Add the server to your MCP client. For Claude Desktop, in `claude_desktop_config
 |------|-----------|---------|
 | `vetch_estimate` | `model`, `input_tokens`, `output_tokens`, `region?` | Energy, carbon, water, and cost for one call, with tier, uncertainty, grid `signal_quality`, and a cost breakdown |
 | `vetch_compare` | `models[]`, `input_tokens`, `output_tokens`, `region?`, `sort_by?` | The same estimate per model, sorted, with `is_cheapest` and `is_greenest` flagged |
-| `vetch_session_stats` | (none) | Accumulated session energy, carbon, water, cost, models used, and any active waste advisories |
+| `vetch_session_stats` | (none) | Energy, carbon, water, cost, models used and active waste advisories over the application's calls of the last 24 hours |
 | `vetch_status` | (none) | Version, health, and budget status |
-| `vetch_check_budget` | (none) | Per-budget remaining amount, or a note if none is configured |
+| `vetch_check_budget` | (none) | Remaining amount per budget set in the server's `VETCH_BUDGET_*` variables, measured against the application's stored calls |
 | `vetch_grid_intensity` | `region` | Live carbon intensity for one region, with `signal_quality` |
 | `vetch_cleanest_region` | `regions[]` | The lowest-carbon region from the candidate list, with its intensity |
 | `vetch_registry_lookup` | `model` | Raw energy and pricing rows for a model, or an error if unknown |
 
 Notes on behavior:
 
+- The server runs in its own process, so it cannot see your application's calls directly. `vetch_session_stats` and `vetch_check_budget` read what the application keeps in local storage: call `vetch.configure_storage()` in the application. Without it they say so. Budgets set with `vetch.set_budget()` inside the application stay in its process; for this server, set `VETCH_BUDGET_COST_USD` (per call) or `VETCH_BUDGET_SESSION_COST_USD` (last 24 hours) in its `env`.
+
 - `vetch_estimate` maps the energy tier to a `confidence` label (`high` / `medium` / `low`) so an agent can act on trust level without parsing tier numbers. Water is returned in liters and milliliters when a sourced WUE exists, otherwise `null`, with tier, basis, boundary, and accounting-kind provenance. `water_uncertainty_pct` is populated only when the caller supplied one with `wue_override`. Pass `provider_hint` to identify an AWS/Azure/Google host that cannot be inferred safely from the model name. `vetch_compare` accepts per-model `provider_hints` and does not rank water when definitions differ or are incomplete.
-- `vetch_compare` calls `vetch_estimate` per model, drops any that error into a separate `errors` list, and sorts the rest by `sort_by` (default `cost_usd`). Cheapest and greenest are computed independently, so they can point at different models.
+- `vetch_compare` calls `vetch_estimate` per model, drops any that error into a separate `errors` list, and sorts the rest by `sort_by` (default `cost_usd`). Cheapest and greenest are computed independently, so they can point at different models. No model is marked greenest when the comparison mixes measured energy figures (tier 0 to 2) with estimates (tier 3): a guess would win whenever it guessed low.
 - `vetch_cleanest_region` and `vetch_grid_intensity` reflect live grid data only when `ELECTRICITY_MAPS_API_KEY` is set; otherwise they use annual-average intensity. See [region-config.md](region-config.md).
 - Every tool is wrapped to fail safe: an internal error returns an `error` field rather than crashing the agent's turn.
 

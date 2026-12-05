@@ -377,7 +377,7 @@ class _CudaEnergyMeter:
                 return 0.0
             return nearest * ((t1 - t0) / 3_600_000.0)
         wh = 0.0
-        for (ta, wa), (tb, wb) in zip(pts, pts[1:]):
+        for (ta, wa), (tb, wb) in zip(pts, pts[1:], strict=False):
             dt_h = (tb - ta) / 3_600_000.0
             wh += (wa + wb) / 2.0 * dt_h
         # Cover the unsampled edges [t0, first] and [last, t1] with the nearest
@@ -845,7 +845,7 @@ def calibrate_cuda(
             print(f"Running calibration grid ({total_runs} runs)...")
             raw_records: list[dict[str, Any]] = []
             grid_failures = 0
-            for i, (spec, images) in enumerate(zip(specs, run_images)):
+            for i, (spec, images) in enumerate(zip(specs, run_images, strict=False)):
                 n_requests = max(1, int(getattr(spec, "requests", 1) or 1))
                 try:
                     # One timing window may cover several identical requests, so
@@ -1238,7 +1238,7 @@ def _fit_amortization_curve(
     # Normal equations for [1/C, 1] @ [a, b] = y
     s_xx = sum(x * x for x in xs)
     s_x = sum(xs)
-    s_xy = sum(x * y for x, y in zip(xs, ys))
+    s_xy = sum(x * y for x, y in zip(xs, ys, strict=False))
     s_y = sum(ys)
     det = s_xx * n - s_x * s_x
     if abs(det) < 1e-18:
@@ -1246,7 +1246,7 @@ def _fit_amortization_curve(
     a = (s_xy * n - s_x * s_y) / det
     b = (s_xx * s_y - s_x * s_xy) / det
     y_hat = [a * x + b for x in xs]
-    ss_res = sum((y - yh) ** 2 for y, yh in zip(ys, y_hat))
+    ss_res = sum((y - yh) ** 2 for y, yh in zip(ys, y_hat, strict=False))
     y_mean = s_y / n
     ss_tot = sum((y - y_mean) ** 2 for y in ys)
     r2 = 1.0 - (ss_res / ss_tot) if ss_tot > 1e-18 else 0.0
