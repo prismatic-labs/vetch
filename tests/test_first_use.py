@@ -106,7 +106,13 @@ class User:
         self.packages = home / "packages"
 
     def _run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("VETCH_")}
+        # A user's program, not this CI job: in CI, Vetch prints a summary at exit,
+        # which would mix with the output the tests read.
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("VETCH_") and k not in ("CI", "GITHUB_ACTIONS")
+        }
         env.update(
             HOME=str(self.home),
             VETCH_OUTPUT=str(self.events_file),

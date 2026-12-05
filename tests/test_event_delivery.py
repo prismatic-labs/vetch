@@ -78,7 +78,13 @@ def collector() -> Iterator[Collector]:
 
 
 def run(code: str, **env: str) -> subprocess.CompletedProcess[str]:
-    environment = {k: v for k, v in os.environ.items() if not k.startswith("VETCH_")}
+    # The child is a user's program, not this CI job: in CI, Vetch prints a summary
+    # at exit, which would mix with the output the tests read.
+    environment = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("VETCH_") and k not in ("CI", "GITHUB_ACTIONS")
+    }
     environment.update(PYTHONPATH=str(SRC), **env)
     # macOS refuses some forks of a process that has run threads; Linux does not.
     environment["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
