@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Build src/vetch/sensing/global_averages.json from Ember's yearly data.
+
+The annual averages are the fallback when no live grid data is available. Run it
+when Ember publishes a new full year, then review the diff:
+
+    curl -sSfLo /tmp/ember_global.csv \
+      https://files.ember-energy.org/public-downloads/generation/outputs/release_generation_yearly_global.csv
+    curl -sSfLo /tmp/ember_us.csv \
+      https://files.ember-energy.org/public-downloads/generation/outputs/release_us_subnational_generation_yearly.csv
+    python scripts/build_grid_averages.py /tmp/ember_global.csv /tmp/ember_us.csv \
+      src/vetch/sensing/global_averages.json
+
+Update YEAR and the release dates in _source first. Ember's data is CC BY 4.0.
+"""
+import csv
+import json
+import sys
+
+g, u, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+YEAR = "2025"
+ISO = {"US":"USA","GB":"GBR","DE":"DEU","FR":"FRA","JP":"JPN","CN":"CHN","IN":"IND","AU":"AUS",
+       "BR":"BRA","CA":"CAN","NO":"NOR","SE":"SWE","DK":"DNK","NL":"NLD","BE":"BEL","ES":"ESP",
+       "IT":"ITA","PL":"POL","KR":"KOR","SG":"SGP","HK":"HKG","TW":"TWN","NZ":"NZL","IE":"IRL","FI":"FIN"}
+ISO3 = {v: k for k, v in ISO.items()}
+STATES = {"VA": "Virginia", "OH": "Ohio", "CA": "California", "OR": "Oregon", "IA": "Iowa"}
+REGIONS = {  # cloud region -> ("state", code) or ("country", ISO2)
+    "us-east-1": ("state", "VA"), "us-east-2": ("state", "OH"), "us-west-1": ("state", "CA"),
+    "us-west-2": ("state", "OR"), "us-central1": ("state", "IA"),
+    "eu-west-1": ("country", "IE"), "eu-west-2": ("country", "GB"), "eu-west-3": ("country", "FR"),
+    "eu-central-1": ("country", "DE"), "europe-west1": ("country", "BE"),
+    "europe-west2": ("country", "GB"), "europe-west3": ("country", "DE"),
+    "europe-west4": ("country", "NL"), "europe-north1": ("country", "FI"),
+    "ap-northeast-1": ("country", "JP"), "ap-northeast-2": ("country", "KR"),
+    "ap-southeast-1": ("country", "SG"), "ap-southeast-2": ("country", "AU"),
+    "ap-south-1": ("country", "IN"), "asia-east1": ("country", "TW"),
+    "asia-southeast1": ("country", "SG"), "asia-northeast1": ("country", "JP"),
+    "sa-east-1": ("country", "BR"), "ca-central-1": ("country", "CA"),
+    "northamerica-northeast1": ("country", "CA"), "southamerica-east1": ("country", "BR"),
+    "australia-southeast1": ("country", "AU"),
+}
+
+def latest(rows):  # {year: value} -> (year, value), preferring YEAR
+    for year in (YEAR, str(int(YEAR) - 1)):
+        if rows.get(year):
+            return year, round(float(rows[year]))
+    raise SystemExit(f"no data for {rows}")
+
+countries, names, world, states = {}, {}, {}, {}
+with open(g, newline="") as f:
+    for r in csv.DictReader(f):
+        if r["Electricity source"] != "Total generation":
+            continue
+        v = r["Emissions intensity (gCO2e/kWh)"]
+        if r["Area"] == "World":
+            world[r["Year"]] = v
+        elif r["ISO 3 code"] in ISO3:
+            iso2 = ISO3[r["ISO 3 code"]]
+            countries.setdefault(iso2, {})[r["Year"]] = v
+            names[iso2] = r["Area"]
+with open(u, newline="") as f:
+    for r in csv.DictReader(f):
+        if r["Electricity source"] == "Total generation" and r["State code"] in STATES:
+            states.setdefault(r["State code"], {})[r["Year"]] = r["Emissions intensity (gCO2e/kWh)"]
+
+basis = {}
+year, global_value = latest(world)
+basis["global"] = f"World {year}"
+country_defaults = {}
+for iso2 in ISO:
+    if iso2 in ("IE", "FI"):
+        continue  # only needed for regions
+    year, value = latest(countries[iso2])
+    country_defaults[iso2] = value
+    basis[iso2] = f"{names[iso2]} {year}"
+regions = {}
+for region, (kind, code) in REGIONS.items():
+    if kind == "state":
+        year, value = latest(states[code])
+        basis[region] = f"{STATES[code]} (US state) {year}"
+    else:
+        year, value = latest(countries[code])
+        basis[region] = f"{names[code]} {year}"
+        if code in ("CA", "AU"):
+            basis[region] += " (national; Ember publishes no provincial or state data here)"
+    regions[region] = value
+
+data = {
+    "_comment": (
+        "Annual average carbon intensity of electricity generation, gCO2e/kWh. "
+        "Used when live grid data is unavailable."
+    ),
+    "_source": (
+        "Ember, Yearly electricity data (global release of 1 Dec 2026) and US electricity "
+        "data (state level, release of 25 Nov 2026), CC BY 4.0: "
+        "https://ember-energy.org/data/yearly-electricity-data/ and "
+        "https://ember-energy.org/data/us-electricity-data/"
+    ),
+    "_method": (
+        "Ember's 'Total generation' emissions intensity: lifecycle emissions (upstream, "
+        "supply chain and manufacturing, all gases as CO2e over 100 years) per kWh "
+        "generated in the area. Imports are not counted. A cloud region takes its US "
+        "state's figure, otherwise its country's. Generated by "
+        "scripts/build_grid_averages.py."
+    ),
+    "_updated": "2026-12-06",
+    "_basis": basis,
+    "global": global_value,
+    "regions": regions,
+    "country_defaults": country_defaults,
+}
+with open(out_path, "w") as f:
+    json.dump(data, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+print(global_value, regions, country_defaults)

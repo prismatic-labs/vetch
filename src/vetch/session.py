@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, cast
 from vetch import __version__
 from vetch._streams import drain_abandoned_streams
 from vetch.emitter import emit_event
-from vetch.schema import SCHEMA_VERSION, is_unpriced
+from vetch.schema import SCHEMA_VERSION, is_carbon_unknown, is_unpriced
 from vetch.stats import _RECENT_WINDOW, SessionStats
 
 if TYPE_CHECKING:
@@ -172,6 +172,7 @@ class Session:
         self._total_carbon_g: float = 0.0
         self._total_cost_usd: float = 0.0
         self._unpriced_calls: int = 0
+        self._carbon_unknown_calls: int = 0
         self._total_input_tokens: int = 0
         self._total_output_tokens: int = 0
         self._total_cache_read_tokens: int = 0
@@ -210,9 +211,19 @@ class Session:
 
     @property
     def total_carbon_g(self) -> float:
-        """Total accumulated carbon in gCO2e."""
+        """Total accumulated carbon in gCO2e.
+
+        Calls without a carbon figure are not in this sum; see
+        ``carbon_unknown_calls``.
+        """
         with self._lock:
             return self._total_carbon_g
+
+    @property
+    def carbon_unknown_calls(self) -> int:
+        """Calls with no carbon figure, so ``total_carbon_g`` omits them."""
+        with self._lock:
+            return self._carbon_unknown_calls
 
     @property
     def total_cost_usd(self) -> float:
@@ -333,6 +344,8 @@ class Session:
             self._call_count += 1
             if is_unpriced(event):
                 self._unpriced_calls += 1
+            if is_carbon_unknown(event):
+                self._carbon_unknown_calls += 1
             self.stats.update(event)
 
             # v0.4.0: Lazy STALL-001 detection. STALL-001 needs at least 10
@@ -660,6 +673,7 @@ class Session:
                 "total_carbon_g": self._total_carbon_g,
                 "total_cost_usd": self._total_cost_usd,
                 "unpriced_calls": self._unpriced_calls,
+                "carbon_unknown_calls": self._carbon_unknown_calls,
                 "total_input_tokens": self._total_input_tokens,
                 "total_output_tokens": self._total_output_tokens,
                 "total_cache_read_tokens": self._total_cache_read_tokens,
@@ -694,6 +708,7 @@ class Session:
             "total_carbon_g": self.total_carbon_g,
             "total_cost_usd": self.total_cost_usd,
             "unpriced_calls": self.unpriced_calls,
+            "carbon_unknown_calls": self.carbon_unknown_calls,
             "total_input_tokens": self.total_input_tokens,
             "total_output_tokens": self.total_output_tokens,
             "total_cache_read_tokens": self.total_cache_read_tokens,

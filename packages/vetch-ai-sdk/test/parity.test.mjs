@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import { generateText, streamText } from "ai";
-import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
+import * as aiTest from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createVetchEvent } from "../dist/event.js";
@@ -13,6 +13,10 @@ import {
   VETCH_VERSION,
   withVetch,
 } from "../dist/index.js";
+
+// Each AI SDK's own model version: V4 on AI SDK 7, V3 on AI SDK 6.
+const MockLanguageModel = aiTest.MockLanguageModelV4 ?? aiTest.MockLanguageModelV3;
+const { simulateReadableStream } = aiTest;
 
 const usageWithReasoning = {
   inputTokens: { total: 1000, noCache: 200, cacheRead: 800, cacheWrite: 25 },
@@ -218,7 +222,7 @@ describe("AI SDK v6 middleware integration", () => {
   it("records generateText events with reasoning output kept out of text output", async () => {
     const events = [];
     const model = withVetch(
-      new MockLanguageModelV3({
+      new MockLanguageModel({
         provider: "openai",
         modelId: "gpt-4.1-mini",
         doGenerate: generateResult(),
@@ -259,7 +263,7 @@ describe("AI SDK v6 middleware integration", () => {
   it("records streamText events after the stream is consumed", async () => {
     const events = [];
     const model = withVetch(
-      new MockLanguageModelV3({
+      new MockLanguageModel({
         provider: "openai",
         modelId: "gpt-4.1-mini",
         doStream: streamResult(),
@@ -337,7 +341,7 @@ describe("AI SDK v6 middleware integration", () => {
     try {
       const events = [];
       const model = withVetch(
-        new MockLanguageModelV3({
+        new MockLanguageModel({
           provider: "openai",
           modelId: "gpt-4.1-mini",
           doGenerate: generateResult(),
@@ -361,7 +365,7 @@ describe("AI SDK v6 middleware integration", () => {
   it("honors the explicit disabled option without emitting events", async () => {
     const events = [];
     const model = withVetch(
-      new MockLanguageModelV3({
+      new MockLanguageModel({
         provider: "openai",
         modelId: "gpt-4.1-mini",
         doGenerate: generateResult(),
@@ -384,7 +388,7 @@ describe("AI SDK v6 middleware integration", () => {
     // dormant. The event still emits, just without the release advisory.
     const events = [];
     const model = withVetch(
-      new MockLanguageModelV3({
+      new MockLanguageModel({
         provider: "openai",
         modelId: "gpt-4.1-mini",
         doGenerate: generateResult(),
@@ -575,7 +579,7 @@ describe("session advisories", () => {
     }
     const lastEvents = [];
     const model = withVetch(
-      new MockLanguageModelV3({
+      new MockLanguageModel({
         provider: "openai",
         modelId: "gpt-4.1-mini",
         doGenerate: generateResult({

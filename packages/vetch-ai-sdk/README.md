@@ -1,6 +1,6 @@
 # @prismatic-labs/vetch-ai-sdk
 
-First-party Vetch middleware for observing Vercel AI SDK 6.x calls with Vetch schema v2 events, local energy/carbon/water/cost estimates, usage/cache/reasoning telemetry, app-protocol advisories, and Edge-compatible emission.
+First-party Vetch middleware for observing Vercel AI SDK 6 and 7 calls with Vetch schema v2 events, local energy/carbon/water/cost estimates, usage/cache/reasoning telemetry, app-protocol advisories, and Edge-compatible emission.
 
 **Quickstart (install, Next.js, Edge):** [`QUICKSTART-VERCEL.md`](../../QUICKSTART-VERCEL.md) in the repo root.
 
@@ -25,7 +25,7 @@ await generateText({
 ## What This Provides
 
 - **Vetch schema v2 events** compatible with Python Vetch tooling (field names and nested usage)
-- **Usage, cache, reasoning, and tool telemetry** from AI SDK v6 `LanguageModelV3` responses and stream `finish` parts
+- **Usage, cache, reasoning, and tool telemetry** from AI SDK 6 (`LanguageModelV3`) and AI SDK 7 (`LanguageModelV4`) responses and stream `finish` parts. A call AI SDK 7 reports as `interrupted` is recorded as incomplete, with the warning `output_interrupted_partial`
 - **Local estimates** for energy, carbon, water, cost, cache savings, uncertainty bounds, tiers, and tracking quality using bundled Vetch registries
 - **Python-aligned and app-protocol advisories** (stall/cache/error/stream/reasoning/truncation plus tool/protocol workflow signals)
 - **Edge-compatible emission** - no filesystem I/O on Edge; `loadLocalCalibration` is dynamically imported on Node only; fail-open by default; optional `waitUntil` for serverless
@@ -51,13 +51,27 @@ Publish: [`docs/NPM_PUBLISH.md`](../../docs/NPM_PUBLISH.md). Next.js reference: 
 
 ## Current Limits
 
-- Package version follows the **JS** release train (e.g. **0.10.5** on npm) and
-  may lag Python Vetch (e.g. **0.11.x** CUDA Tier-0 store, `calibration_match`,
-  multimodal completeness, confidence floors). Cloud **registry** snapshots stay
-  in lockstep via `python scripts/sync_ai_sdk_registries.py` (CI enforces parity).
-- Live grid lookups are not performed in this package. Region-aware fallback intensities from `global_averages.json` are used, with `signal_quality: "blind"` when a region is supplied and `"unknown"` without one.
-- There is no local SQLite storage path; send events to a collector with `createFetchEmitter` or a custom emitter.
-- No stall kill/reroute intervention (advisories only).
+This package is a Vercel AI SDK adapter that shares Python Vetch's event schema,
+registry and method. It is not a JavaScript copy of the Python SDK. The two are
+released together under one version number, and CI checks that their registries
+match (`python scripts/sync_ai_sdk_registries.py`).
+
+| | Python (`vetch`) | JS (`@prismatic-labs/vetch-ai-sdk`) |
+|---|---|---|
+| How calls are observed | Hooks on the OpenAI, Anthropic, Google GenAI, Vertex AI, Azure OpenAI and Ollama SDKs; LangChain and LlamaIndex handlers; `wrap()` and `record_usage()` | Vercel AI SDK 6 and 7 middleware (`withVetch`, `createVetchMiddleware`) |
+| Cost, energy, carbon, water | Yes | Yes, from the same registry |
+| Live grid data | Electricity Maps with an API key, refreshed in the background | No. Annual averages from `global_averages.json`, with `signal_quality: "blind"` when a region is given and `"unknown"` without one |
+| Local history and `vetch audit` | Yes (`configure_storage()`) | No. Send events to a collector with `createFetchEmitter` or a custom emitter |
+| Advisories | Session advisories (STALL, ZOMBIE, CTX, RAG and others) | Per-call and session advisories, including application-protocol ones (PROTO, TOOL-SPIN, TOOL-TREADMILL) |
+| Stopping or rerouting a stalled loop | Yes (`set_stall_action`) | No. Advisories and callbacks only |
+| OpenTelemetry export | Yes | No |
+| Local GPU calibration (Tier 0) | Creates and uses it (`vetch calibrate`) | Uses it on Node.js, not on Edge |
+| CLI and MCP server | Yes | No |
+
+Without a configured emitter (the default is `noopEmitter`), events go nowhere.
+Delivery runs in the background and fails open, so on Edge and serverless
+platforms pass `waitUntil`, or set `emissionMode: "await"`, or the function may
+end before the event is sent.
 
 ## Why this belongs in the AI SDK layer
 

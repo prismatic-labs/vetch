@@ -164,6 +164,32 @@ def snippet(doc: str, containing: str) -> str:
 # --- the docs, as written -------------------------------------------------------
 
 
+# The provider SDK each extra installs (pyproject.toml optional-dependencies).
+_EXTRA_FOR_IMPORT = {
+    "openai": "openai",
+    "anthropic": "anthropic",
+    "google.genai": "genai",
+    "vertexai": "vertexai",
+    "ollama": "ollama",
+}
+
+
+def test_the_quickstart_installs_the_sdk_its_example_imports() -> None:
+    """``pip install vetch`` alone has no provider SDK, so ``import openai`` failed."""
+    text = (ROOT / "QUICKSTART.md").read_text()
+    install = next(
+        line
+        for block in re.findall(r"```bash\n(.*?)```", text, re.DOTALL)
+        for line in block.splitlines()
+        if line.startswith("pip install")
+    )
+    example = snippet("QUICKSTART.md", "vetch.instrument(")
+    imported = [sdk for sdk in _EXTRA_FOR_IMPORT if re.search(rf"^import {sdk}\b", example, re.M)]
+    assert imported, "the first example imports a provider SDK"
+    for sdk in imported:
+        assert f"vetch[{_EXTRA_FOR_IMPORT[sdk]}]" in install, (sdk, install)
+
+
 def test_quickstart_then_audit(user: User) -> None:
     need("openai")
     assert "No stored calls" in user.vetch("audit")

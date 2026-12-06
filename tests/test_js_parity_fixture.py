@@ -43,6 +43,7 @@ FIELDS = {
     "energy_source": "energy_source",
     "grid_intensity_gco2e_kwh": "grid_val",
     "pue": "pue",
+    "estimated_facility_energy_wh": "facility_energy_wh",
     "pue_tier": "pue_tier",
     "tracking_degraded": "tracking_degraded",
     "cache_energy_saving_wh": "cache_energy_saving_wh",

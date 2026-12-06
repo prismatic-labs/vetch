@@ -95,6 +95,18 @@ def is_unpriced(event: Mapping[str, Any]) -> bool:
     )
 
 
+def is_carbon_unknown(event: Mapping[str, Any]) -> bool:
+    """True if the event used tokens but has no carbon figure.
+
+    ``estimated_carbon_g`` is null when the call's energy is unknown or its grid
+    intensity was unusable. Totals leave such calls out and count them, rather
+    than adding them as zero.
+    """
+    return event.get("estimated_carbon_g") is None and bool(
+        (event.get("usage") or {}).get("text")
+    )
+
+
 def event_confidence_class(event: Mapping[str, Any]) -> ConfidenceClass:
     """Combined honesty for an event: min(registry match, calibration match).
 
@@ -245,7 +257,13 @@ class InferenceEvent(TypedDict, total=False):
     accumulated_chars: int | None  # For partial streams
 
     # Estimates
+    # Energy at the IT equipment (accelerators and servers), before the
+    # datacentre's overhead.
     estimated_energy_wh: float | None
+    # estimated_energy_wh x pue: the call's share of the facility's electricity,
+    # cooling and power losses included. None when either is unknown; pue_tier and
+    # pue_source say whether the PUE was published or assumed.
+    estimated_facility_energy_wh: float | None
     estimated_carbon_g: float | None
     estimated_water_l: float | None  # Water usage in liters
     estimated_cost_usd: float | None

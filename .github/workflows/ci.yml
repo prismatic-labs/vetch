@@ -28,7 +28,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[test,dev]"
 
+      # tiktoken downloads its vocabularies on first use, and the tests run offline.
+      - name: Fetch tokenizer vocabularies
+        run: python -c "import tiktoken; [tiktoken.get_encoding(e) for e in ('cl100k_base', 'o200k_base')]"
+
       - name: Run tests with coverage
+        env:
+          VETCH_TEST_REQUIRE_TIKTOKEN: "1"  # a missing vocabulary fails, not falls back
         run: |
           pytest tests/ -v --cov=vetch --cov-report=term-missing --cov-report=xml --cov-fail-under=70
 
@@ -171,6 +177,10 @@ jobs:
 
   ai-sdk:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ai: ["6", "7"]  # 6 from the lockfile; the published build must also work on 7
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.2.2
 
@@ -183,6 +193,11 @@ jobs:
       - name: Install dependencies
         working-directory: packages/vetch-ai-sdk
         run: npm ci
+
+      - name: Use AI SDK ${{ matrix.ai }}
+        if: matrix.ai != '6'
+        working-directory: packages/vetch-ai-sdk
+        run: npm install --no-save --no-audit --no-fund "ai@^${{ matrix.ai }}"
 
       - name: Typecheck
         working-directory: packages/vetch-ai-sdk
@@ -206,6 +221,9 @@ jobs:
     environment:
       name: release
       url: https://github.com/prismatic-labs/vetch/releases
+    permissions:
+      contents: read
+      id-token: write  # PyPI Trusted Publishing (OIDC): no API token
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.2.2
       - name: Set up Python
@@ -232,11 +250,13 @@ jobs:
       - name: Build package
         if: steps.pyvercheck.outputs.publish == 'true'
         run: python -m build
-      - name: Publish to PyPI
+      # Tokenless: authenticates via OIDC, and uploads signed attestations by default.
+      # Requires a Trusted Publisher on the PyPI project (Settings -> Publishing ->
+      # GitHub: prismatic-labs/vetch, workflow ci.yml, environment release).
+      - name: Publish to PyPI (trusted publishing)
         if: steps.pyvercheck.outputs.publish == 'true'
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # release/v1
+        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33  # v1.14.2
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
           skip-existing: true
 
   npm-release:

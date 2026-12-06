@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -45,10 +46,12 @@ DELAYED_THRESHOLD_SECONDS = 1800  # 30 minutes
 # average, but only for so long.
 MAX_STALE_SECONDS = 24 * 3600
 
-# The lookup runs inside the host's LLM call. After a failure, leave the API alone
-# for this long instead of paying its timeout on every call.
+# After a failed lookup, leave the API alone for this long instead of paying its
+# timeout again.
 FETCH_COOLDOWN_SECONDS = 300
 _fetch_not_before: dict[str, float] = {}
+# Regions with a lookup under way, so there is never more than one per region.
+_fetch_inflight: set[str] = set()
 _fetch_lock = threading.Lock()
 
 # Cloud region -> Electricity Maps zone
@@ -101,6 +104,24 @@ class GridIntensity:
     timestamp: float | None = None
 
 
+def usable_intensity(value: object) -> float | None:
+    """The value as a float if it is a finite number of zero or more, else None.
+
+    JSON allows NaN and Infinity, and a feed or cache file can hold anything, so
+    every grid value is checked where it enters. A rejected value falls back to
+    the annual average, labelled as such.
+    """
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
+
+
 def _get_signal_quality(age_seconds: float | None) -> SignalQuality:
     """Determine signal quality based on data age.
 
@@ -151,11 +172,11 @@ def _get_fallback_intensity(region: str | None) -> float:
                 if isinstance(value, (int, float)):
                     return float(value)
 
-    # Fall back to global average
-    global_avg = averages.get("global", 436)
+    # Fall back to the world average (Ember 2025; only a broken file misses it)
+    global_avg = averages.get("global", 459)
     if isinstance(global_avg, (int, float)):
         return float(global_avg)
-    return 436.0
+    return 459.0
 
 
 def _extract_country_code(region: str) -> str | None:
@@ -244,9 +265,18 @@ def _fetch_from_api(
                 if intensity is None:
                     logger.warning(f"No carbonIntensity in API response for {region}")
                     return None
+                value = usable_intensity(intensity)
+                if value is None:
+                    logger.warning(
+                        "Electricity Maps returned carbonIntensity %r for %s, which is not "
+                        "a usable number; using the annual average instead",
+                        intensity,
+                        region,
+                    )
+                    return None
 
                 return GridIntensity(
-                    intensity_gco2e_kwh=float(intensity),
+                    intensity_gco2e_kwh=value,
                     signal_quality="live",
                     timestamp=time.time(),
                 )
@@ -305,14 +335,15 @@ def _claim_fetch(region: str) -> bool:
     """
     now = time.monotonic()
     with _fetch_lock:
-        if now < _fetch_not_before.get(region, 0.0):
+        if region in _fetch_inflight or now < _fetch_not_before.get(region, 0.0):
             return False
-        _fetch_not_before[region] = now + CONNECT_TIMEOUT_SECONDS + READ_TIMEOUT_SECONDS
+        _fetch_inflight.add(region)
         return True
 
 
 def _release_fetch(region: str, succeeded: bool) -> None:
     with _fetch_lock:
+        _fetch_inflight.discard(region)
         if succeeded:
             _fetch_not_before.pop(region, None)
         else:
@@ -320,10 +351,61 @@ def _release_fetch(region: str, succeeded: bool) -> None:
 
 
 def reset_fetch_state() -> None:
-    """Forget failed lookups. Primarily for testing."""
-    with _fetch_lock:
-        _fetch_not_before.clear()
+    """Forget failed and running lookups. Primarily for testing."""
+    global _fetch_lock
+    _fetch_lock = threading.Lock()
+    _fetch_not_before.clear()
+    _fetch_inflight.clear()
     _unmapped_regions_warned.clear()
+
+
+# A lookup thread does not survive fork(); without this a child would think the
+# parent's lookup is still running and never refresh that region.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=reset_fetch_state)
+
+
+def _fetch_and_store(
+    region: str, api_key: str, memory_cache: MemoryCache[float], file_cache: FileCache
+) -> GridIntensity | None:
+    """Query the API for a region already claimed, and cache what it returns."""
+    result: GridIntensity | None = None
+    try:
+        result = _fetch_from_api(region, api_key)
+        if result is not None:
+            memory_cache.set(region, result.intensity_gco2e_kwh)
+            file_cache.set(
+                region,
+                CachedIntensity(
+                    intensity_gco2e_kwh=result.intensity_gco2e_kwh,
+                    timestamp=result.timestamp or time.time(),
+                    signal_quality="live",
+                ),
+            )
+    except Exception as exc:  # fail-open: a broken lookup must not reach the host
+        logger.debug("Grid lookup for %s failed: %s", region, exc)
+        result = None
+    finally:
+        _release_fetch(region, succeeded=result is not None)
+    return result
+
+
+def _refresh_in_background(
+    region: str, api_key: str, memory_cache: MemoryCache[float], file_cache: FileCache
+) -> None:
+    """Start one lookup for ``region`` on its own thread, unless one is running."""
+    if not _claim_fetch(region):
+        return
+    try:
+        threading.Thread(
+            target=_fetch_and_store,
+            args=(region, api_key, memory_cache, file_cache),
+            name=f"vetch-grid-{region}",
+            daemon=True,
+        ).start()
+    except Exception as exc:
+        _release_fetch(region, succeeded=False)
+        logger.debug("Could not start a grid lookup for %s: %s", region, exc)
 
 
 def get_carbon_intensity(
@@ -332,6 +414,7 @@ def get_carbon_intensity(
     file_cache: FileCache | None = None,
     api_key: str | None = None,
     force_refresh: bool = False,
+    background: bool = False,
 ) -> GridIntensity:
     """Get carbon intensity for a region.
 
@@ -342,13 +425,19 @@ def get_carbon_intensity(
     4. The last cached value, if a refresh was not possible and it is under a day old
     5. Regional/global averages (fallback)
 
+    With ``background=True`` (how Vetch calls it while recording an LLM call),
+    step 3 never waits: it starts at most one lookup per region on a background
+    thread and answers from steps 4 and 5 at once. Later calls get the live
+    value from the caches. A recorded event keeps the value it was computed with.
+
     Args:
         region: Cloud region or Electricity Maps zone, or None for global average.
         memory_cache: Optional memory cache (defaults to global).
         file_cache: Optional file cache (defaults to global).
         api_key: Electricity Maps API key. If None, uses
             ELECTRICITY_MAPS_API_KEY env var.
-        force_refresh: Skip caches and fetch fresh data.
+        force_refresh: Skip caches and fetch fresh data, waiting for it.
+        background: Never wait for the API; refresh on a background thread.
 
     Returns:
         GridIntensity with value and signal quality.
@@ -394,20 +483,11 @@ def get_carbon_intensity(
     if api_key is None:
         api_key = os.environ.get("ELECTRICITY_MAPS_API_KEY")
 
-    if api_key and (_claim_fetch(region) or force_refresh):
-        result = _fetch_from_api(region, api_key)
-        _release_fetch(region, succeeded=result is not None)
+    if api_key and background and not force_refresh:
+        _refresh_in_background(region, api_key, memory_cache, file_cache)
+    elif api_key and (_claim_fetch(region) or force_refresh):
+        result = _fetch_and_store(region, api_key, memory_cache, file_cache)
         if result is not None:
-            # Update caches
-            memory_cache.set(region, result.intensity_gco2e_kwh)
-            file_cache.set(
-                region,
-                CachedIntensity(
-                    intensity_gco2e_kwh=result.intensity_gco2e_kwh,
-                    timestamp=result.timestamp or time.time(),
-                    signal_quality="live",
-                ),
-            )
             return result
 
     # Tier 4: Last known value, labelled with its real age

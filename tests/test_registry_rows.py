@@ -7,11 +7,14 @@ energy<->pricing parity invariant the CI freshness check enforces.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from vetch.calculation import calculate_cost, calculate_energy, resolve_model_match
+
+_STANDARD_PRICE_DAY = datetime(2027, 6, 1, tzinfo=timezone.utc)
 
 _REGISTRY = Path(__file__).resolve().parent.parent / "src" / "vetch" / "registry"
 
@@ -99,7 +102,8 @@ class TestNewRegistryRows:
     @pytest.mark.parametrize("model,exp_in,exp_out", NEW_PRICED_ROWS)
     def test_cost_uses_verified_price(self, model: str, exp_in: float, exp_out: float) -> None:
         # 1000 input + 500 output, under any tiered threshold -> exact list price.
-        total, cost_in, cost_out, *_ = calculate_cost(1000, 500, model)
+        # A date after every introductory price in the registry has ended.
+        total, cost_in, cost_out, *_ = calculate_cost(1000, 500, model, at=_STANDARD_PRICE_DAY)
         assert cost_in == pytest.approx(exp_in)
         assert cost_out == pytest.approx(exp_out * 0.5)
 

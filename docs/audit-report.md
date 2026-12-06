@@ -23,7 +23,19 @@ vetch.configure_storage()       # keep call metadata for the audit
 vetch.set_stall_action("warn")  # observe without blocking
 ```
 
-Every LLM call across all providers is now tracked. `configure_storage()` writes the metadata, never prompts or completions, to `~/.vetch/usage.db` on this machine. It is off by default, and without it `vetch audit` has nothing to read.
+Vetch now observes every call to a supported provider. `configure_storage()` writes the metadata, never prompts or completions, to `~/.vetch/usage.db` on this machine. It is off by default, and without it `vetch audit` has nothing to read.
+
+Events are written on a background thread. If one can't be saved, because the queue is full or the database refuses the write, Vetch warns once, and `vetch audit` and `vetch report` say how many calls are missing from their totals. `vetch.flush_storage()` waits for the queue and returns the counts:
+
+```python
+result = vetch.flush_storage()
+result.ok              # True if the queue drained and nothing has been lost
+result.dropped_events  # dropped before queueing (queue full), since the process started
+result.failed_writes   # refused by the database, since the process started
+result.pending_events  # still queued when the flush timed out
+```
+
+Events still queued when the process is killed or the machine stops are lost without a count.
 
 ### Step 2 — Tag your calls (Days 1–7)
 
@@ -81,25 +93,25 @@ All figures are estimates with uncertainty. Energy, carbon, and water estimates 
 
 ---
 
-### Advisory events `[Current CLI produces this]`
+### Advisory events
+
+An excerpt of `vetch audit` output for 20 stalled calls to `gpt-4o`:
 
 ```
-[CRITICAL] STALL-001 — Stalled agent loop
-  Session: rag-search · acme · prod
-  Calls in window: 20 | Low-output calls: 17 (85%) | Input similarity: 70%
-  Estimated cost of stalled calls: $8.20
-  Recommended action: set_stall_action("kill")
+[WARNING] STALL-001 [security signal] - Agentic Stall Detected
+Scope: session:67329baa-...
+Confidence: high
+Description: 20 of last 20 calls produced <5 output tokens (100% of window), and 100%
+had the same input length. This suggests a stalled agentic loop ...
+Observed avoidable cost: $0.09
+Action: Inspect the affected session, then consider warn -> kill or reroute only after
+confirming the low-output loop is not expected behaviour.
 
-[WARNING] CACHE-001 — Prompt caching opportunity
-  Session: document-qa · prod
-  Calls with identical input tokens: 142 of 200 (71%)
-  Potential saving: up to 90% on input tokens with Anthropic prompt caching
-  Recommended action: enable cache_control on static system prompt
-
-[INFO] RAG-001 — RAG bloat
-  Session: enterprise-chat · prod
-  Average input:output ratio: 82:1
-  Recommended action: tighten relevance threshold on retriever
+[WARNING] CACHE-002 - Prompt caching opportunity not used
+Scope: session:67329baa-...
+Confidence: high
+Description: 100% of requests share identical input token counts, but 100% of recent
+calls had no cache reads. ...
 ```
 
 ---
@@ -194,23 +206,18 @@ All avoided estimates are directional — they assume the waste pattern continue
 
 ---
 
-### Methodology and confidence notes
+### Methodology notes
+
+The report ends with notes on what it rests on, for example:
 
 ```
-Cost figures: calculated from provider pricing tables in Vetch model registry.
-Advisory confidence: signal strength from metadata thresholds, not statistical certainty.
-Energy figures: Tier 1 (±20–50%) for measured models; Tier 3 (order-of-magnitude)
-  for unmeasured models. See vetch methodology for full tier definitions.
-Carbon figures: derived from energy × PUE × grid intensity.
-  Grid intensity: static regional annual averages (last updated Jan 2024).
-  These are indicative, not certified. Provider renewable energy commitments
-  may reduce effective intensity below regional average.
-Water figures: directional operational cooling estimates. Global default 1.7 L/kWh;
-  regional WUE in SDK only. Not standalone water accounting.
-
-Avoidable spend estimates assume waste patterns are stable over the billing period.
-Actual savings will vary.
+This audit is deterministic and uses stored Vetch metadata only.
+Prompt and completion text are not required or inspected.
+Avoidable cost is only quantified where Vetch has direct observed evidence.
+Energy and carbon figures are estimates from Vetch model and grid methodology.
 ```
+
+Energy is estimated per model at a tier (see `vetch methodology`), and carbon is energy × PUE × grid intensity. Without an Electricity Maps key, grid intensity is Ember's annual average for 2025 (lifecycle gCO2e per kWh generated, CC BY 4.0) for the region's US state or country. Providers' renewable energy contracts are not reflected. Water is blank unless the host publishes a WUE. See [energy-methodology.md](energy-methodology.md) for what each figure covers.
 
 ---
 
@@ -231,5 +238,5 @@ These figures are suitable for directional reduction tracking and internal
 reporting. They are not suitable for regulatory disclosure, water accounting,
 certification, or external carbon claims without independent verification.
 
-Region used: us-east-1 (380 gCO2e/kWh, static annual average, IEA 2023)
+Region used: us-east-1 (357 gCO2e/kWh, Virginia annual average, Ember 2025)
 ```

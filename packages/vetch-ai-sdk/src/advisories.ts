@@ -26,7 +26,7 @@ const STALL_WINDOW = 20;
 const STALL_MIN_CALLS = 11;
 const STALL_MAX_OUTPUT_TOKENS = 5;
 const STALL_LOW_OUTPUT_FRACTION = 0.8;
-const STALL_INPUT_SIMILARITY = 0.5;
+const STALL_REPEATED_INPUT_LENGTH = 0.5;
 const CACHE_MIN_WINDOW = 6;
 const CACHE_REPETITION_FRACTION = 0.5;
 
@@ -359,20 +359,22 @@ export function detectSessionAdvisories(
     const window = recentEvents.slice(-STALL_WINDOW);
     const lowOutput = window.filter((e) => generatedTokens(e) <= STALL_MAX_OUTPUT_TOKENS);
     const lowFraction = lowOutput.length / window.length;
-    const similarity = inputSimilarity(window);
-    if (lowFraction >= STALL_LOW_OUTPUT_FRACTION && similarity >= STALL_INPUT_SIMILARITY) {
+    const repeated = repeatedInputLength(window);
+    if (lowFraction >= STALL_LOW_OUTPUT_FRACTION && repeated >= STALL_REPEATED_INPUT_LENGTH) {
       advisories.push({
         code: "STALL-001",
         severity: "warning",
         title: "Repeated near-zero output - possible stall",
         description:
           `${lowOutput.length} of the last ${window.length} calls produced ` +
-          `≤${STALL_MAX_OUTPUT_TOKENS} tokens, and ${Math.round(similarity * 100)}% had the same ` +
+          `≤${STALL_MAX_OUTPUT_TOKENS} tokens, and ${Math.round(repeated * 100)}% had the same ` +
           "input length. The agent may be stuck repeating one prompt.",
         evidence: {
           window: window.length,
           lowOutputCalls: lowOutput.length,
-          inputSimilarity: Math.round(similarity * 100) / 100,
+          repeatedInputLength: Math.round(repeated * 100) / 100,
+          /** @deprecated since 0.13.1: the same value as repeatedInputLength. */
+          inputSimilarity: Math.round(repeated * 100) / 100,
           maxOutputSeen: Math.max(...lowOutput.map(generatedTokens)),
         },
       });
@@ -429,8 +431,11 @@ function generatedTokens(event: VetchEvent): number {
   return (event.usage?.text.output_tokens ?? 0) + (event.usage?.reasoning?.output_tokens ?? 0);
 }
 
-/** Share of calls that have the most common (non-zero) input length. */
-function inputSimilarity(events: readonly VetchEvent[]): number {
+/**
+ * Share of calls that have the most common (non-zero) input length. A sign of a
+ * repeated request shape, not of similar content: prompts are never compared.
+ */
+function repeatedInputLength(events: readonly VetchEvent[]): number {
   const counts = new Map<number, number>();
   for (const event of events) {
     const inputTokens = event.usage?.text.input_tokens ?? 0;

@@ -94,8 +94,13 @@ def attach_to_otel_span(event: InferenceEvent) -> bool:
             return False
 
         # Attach headline metrics
-        span.set_attribute("vetch.energy_wh", event.get("estimated_energy_wh") or 0.0)
-        span.set_attribute("vetch.carbon_g", event.get("estimated_carbon_g") or 0.0)
+        # An unknown figure is left off the span: zero would claim it was measured.
+        energy_wh = event.get("estimated_energy_wh")
+        if energy_wh is not None:
+            span.set_attribute("vetch.energy_wh", energy_wh)
+        carbon_g = event.get("estimated_carbon_g")
+        if carbon_g is not None:
+            span.set_attribute("vetch.carbon_g", carbon_g)
         cost_usd = event.get("estimated_cost_usd")
         if cost_usd is not None:  # None means "no known price", which is not $0.
             span.set_attribute("vetch.cost_usd", cost_usd)
@@ -340,12 +345,15 @@ def _export_event_sync(event: InferenceEvent) -> bool:
             span.set_attribute("llm.provider", event.get("provider", "unknown"))
 
             # Vetch metrics
-            energy = event.get("estimated_energy_wh") or 0.0
-            carbon = event.get("estimated_carbon_g") or 0.0
+            energy = event.get("estimated_energy_wh")
+            carbon = event.get("estimated_carbon_g")
             cost = event.get("estimated_cost_usd")
 
-            span.set_attribute("vetch.energy_wh", energy)
-            span.set_attribute("vetch.carbon_g", carbon)
+            # An unknown figure is left off the span: zero would claim it was measured.
+            if energy is not None:
+                span.set_attribute("vetch.energy_wh", energy)
+            if carbon is not None:
+                span.set_attribute("vetch.carbon_g", carbon)
             if cost is not None:  # None means "no known price", which is not $0.
                 span.set_attribute("vetch.cost_usd", cost)
             span.set_attribute("vetch.energy_tier", event.get("energy_tier", 3))
@@ -433,9 +441,9 @@ def _export_event_sync(event: InferenceEvent) -> bool:
             "region": region,
         }
 
-        if _energy_histogram:
+        if _energy_histogram and energy is not None:
             _energy_histogram.record(energy, attributes)
-        if _carbon_histogram:
+        if _carbon_histogram and carbon is not None:
             _carbon_histogram.record(carbon, attributes)
         if _cost_histogram and cost is not None:
             _cost_histogram.record(cost, attributes)

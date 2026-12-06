@@ -17,12 +17,12 @@ For a full explanation of how calls are intercepted and how detection signals ar
 
 **Status:** ✅ Implemented
 
-**Definition:** An agent session is producing little output while repeating similar inputs — the canonical "stuck in a loop" signature.
+**Definition:** An agent session is producing little output while repeating inputs of the same length, the canonical "stuck in a loop" signature.
 
 **Signal:**
 - Rolling window of the last 20 calls
 - ≥80% of calls in the window generate 5 tokens or fewer, counting hidden reasoning as well as visible output
-- ≥50% of calls in the window share the same input token count (input similarity)
+- ≥50% of calls in the window share the same input token count (repeated input length; a sign of a repeated request shape, not a comparison of content)
 - Advisory only fires after ≥10 total calls (to avoid false positives on fresh sessions)
 
 **Severity:**
@@ -143,11 +143,11 @@ vetch.set_stall_action("reroute", fallback_model="gpt-4o-mini")
 
 **Status:** ✅ Implemented
 
-**Definition:** A session keeps sending highly similar prompts and producing normal-length responses after the workflow appears to have reached a terminal state.
+**Definition:** A session keeps sending prompts of the same length and producing normal-length responses after the workflow appears to have reached a terminal state.
 
 **Signal:**
 - Rolling window of recent calls
-- ≥80% input similarity across the window
+- ≥80% repeated input length across the window (threshold key `repeated_input_length`; the old key `input_similarity` still works)
 - Average output is above the STALL-001 low-output threshold
 - Output token counts have low variation (`recent_output_token_cv` ≤ 0.15)
 

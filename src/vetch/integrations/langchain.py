@@ -28,7 +28,7 @@ from vetch.integrations._langchain_base import (
     BaseCallbackHandlerFallback,
     resolve_callback_handler_base,
 )
-from vetch.schema import CapabilityRef
+from vetch.schema import CapabilityRef, is_carbon_unknown, is_unpriced
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,9 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         self.total_cost: float = 0.0
         self.total_energy_wh: float = 0.0
         self.total_carbon_g: float = 0.0
+        # Calls the cost or carbon total leaves out because the figure is unknown.
+        self.unpriced_calls: int = 0
+        self.carbon_unknown_calls: int = 0
         self.total_water_l: float | None = None
         self.water_attributed_calls: int = 0
         self.water_unattributed_calls: int = 0
@@ -339,6 +342,10 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                 self.total_cost += ctx.event.get("estimated_cost_usd", 0) or 0
                 self.total_energy_wh += ctx.event.get("estimated_energy_wh", 0) or 0
                 self.total_carbon_g += ctx.event.get("estimated_carbon_g", 0) or 0
+                if is_unpriced(ctx.event):
+                    self.unpriced_calls += 1
+                if is_carbon_unknown(ctx.event):
+                    self.carbon_unknown_calls += 1
                 water_l = ctx.event.get("estimated_water_l")
                 if water_l is None:
                     self.water_unattributed_calls += 1
@@ -407,6 +414,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         self.total_cost = 0.0
         self.total_energy_wh = 0.0
         self.total_carbon_g = 0.0
+        self.unpriced_calls = 0
+        self.carbon_unknown_calls = 0
         self.total_water_l = None
         self.water_attributed_calls = 0
         self.water_unattributed_calls = 0
@@ -428,6 +437,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
             "total_cost_usd": self.total_cost,
             "total_energy_wh": self.total_energy_wh,
             "total_carbon_g": self.total_carbon_g,
+            "unpriced_calls": self.unpriced_calls,
+            "carbon_unknown_calls": self.carbon_unknown_calls,
             "total_water_l": self.total_water_l,
             "water_attributed_calls": self.water_attributed_calls,
             "water_unattributed_calls": self.water_unattributed_calls,
@@ -436,7 +447,12 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                 self.water_totals_l_by_definition
             ),
             "call_count": self.call_count,
-            "avg_cost_per_call": self.total_cost / self.call_count if self.call_count > 0 else 0,
+            # Over the calls with a known price, which are the ones in total_cost.
+            "avg_cost_per_call": (
+                self.total_cost / (self.call_count - self.unpriced_calls)
+                if self.call_count > self.unpriced_calls
+                else 0
+            ),
             "avg_energy_per_call": (
                 self.total_energy_wh / self.call_count if self.call_count > 0 else 0
             ),

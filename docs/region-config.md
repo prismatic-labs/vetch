@@ -64,7 +64,9 @@ These bands are a deliberately coarse last resort; the mapping lives in `_infer_
 
 ## Live grid data
 
-By default Vetch uses annual-average intensity for each zone. If you set `ELECTRICITY_MAPS_API_KEY`, it fetches live carbon intensity so the same model run at 2am on wind power reports lower carbon than at 6pm on gas peakers.
+By default Vetch uses annual-average intensity for each zone. If you set `ELECTRICITY_MAPS_API_KEY`, it fetches live carbon intensity so the same model run at 2am on wind power reports lower carbon than at 6pm on gas peakers. The live lookup runs on a background thread, so it never delays a call: until it lands, calls use the cached or annual value.
+
+The annual averages are [Ember](https://ember-energy.org/data/yearly-electricity-data/)'s figures for 2025 (CC BY 4.0): lifecycle emissions per kWh generated, for the cloud region's US state or otherwise its country, with the world average for anything else. They count where electricity is generated, not imports, so a region that imports much of its power can differ from the live figure, which Electricity Maps calculates for the electricity consumed. Ember publishes no provincial or state data for Canada or Australia, so the Montréal and Sydney regions use the national figure, which overstates Québec's mostly hydro grid. `src/vetch/sensing/global_averages.json` lists the area and year behind every value, and `scripts/build_grid_averages.py` rebuilds it from Ember's files.
 
 Every event carries a `signal_quality` field so you can tell how fresh the grid data was:
 

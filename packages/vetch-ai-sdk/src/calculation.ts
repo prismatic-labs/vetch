@@ -102,6 +102,14 @@ type EnergyEntry = {
   }>;
 };
 
+type PricePeriod = {
+  effective_from?: string;
+  effective_until?: string;
+  usd_per_1k_input?: number;
+  usd_per_1k_output?: number;
+  cache_read_discount?: number;
+};
+
 type PricingEntry = {
   usd_per_1k_input: number;
   usd_per_1k_output: number;
@@ -111,6 +119,9 @@ type PricingEntry = {
   tier_multiplier_output?: number;
   cache_read_discount?: number;
   cache_creation_premium?: number;
+  price_periods?: PricePeriod[];
+  cost_scope?: string;
+  unlisted_since?: string;
 };
 
 type WueEntry = {
@@ -175,7 +186,7 @@ interface EnergyResult {
 }
 
 interface CarbonResult {
-  carbonG: number;
+  carbonG: number | null;
   pue: number;
   pueTier: number;
   pueSource: string;
@@ -197,6 +208,8 @@ interface CostResult {
   cacheWriteCost: number;
   cacheReadCost: number;
   billingTier: string;
+  /** False when the row has no published cached-input price (cached tokens at full rate). */
+  cachedPriceKnown: boolean;
 }
 
 interface GridIntensity {
@@ -382,6 +395,7 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
   event.estimated_carbon_g = carbon.carbonG;
   event.pue = carbon.pue;
   event.pue_tier = carbon.pueTier;
+  event.estimated_facility_energy_wh = energy.energyWh * carbon.pue;
   event.pue_source = carbon.pueSource;
   const water = calculateWater(
     energy.energyWh,
@@ -466,7 +480,9 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
       event.model,
       options.provider,
     ).carbonG;
-    event.cache_carbon_saving_g = Math.max(0, baselineCarbon - event.estimated_carbon_g);
+    if (baselineCarbon !== null) {
+      event.cache_carbon_saving_g = Math.max(0, baselineCarbon - event.estimated_carbon_g);
+    }
   }
 
   if (SELF_HOSTED_PROVIDERS.has(options.provider)) {
@@ -486,12 +502,15 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
     event.estimated_cost_cache_read_usd = null;
     event.billing_tier = "unknown";
   } else {
+    // One moment for every price lookup in this call (see effectivePrice).
+    const pricedAt = new Date();
     const cost = calculateCost(
       inputTokens,
       energyOutputTokens,
       event.model,
       cacheReadTokens,
       cacheCreationTokens,
+      pricedAt,
     );
     event.estimated_cost_usd = cost.totalCost * priceMultiplier;
     event.estimated_cost_input_usd = cost.inputCost * priceMultiplier;
@@ -506,10 +525,32 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
       event.estimated_cost_cache_write_usd = null;
       event.estimated_cost_cache_read_usd = null;
       event.billing_tier = "none";
-      const warning = `No list price for model '${event.model}', so its cost is blank, not zero.`
-        + (resolved.known
-          ? ` The nearest registry entry, '${resolved.resolvedModel}', may cost much more or less.`
-          : "");
+      const openWeights = PRICING[resolved.resolvedModel]?.cost_scope === "model_license_only";
+      const warning = openWeights
+        ? `'${resolved.resolvedModel}' has open weights and no provider list price, so its cost `
+          + "is blank, not zero. Route it as self-hosted when you run it yourself."
+        : `No list price for model '${event.model}', so its cost is blank, not zero.`
+          + (resolved.known
+            ? ` The nearest registry entry, '${resolved.resolvedModel}', may cost much more or less.`
+            : "");
+      if (!event.vetch_warnings.includes(warning)) {
+        event.vetch_warnings.push(warning);
+      }
+    }
+
+    const unlistedSince = PRICING[resolved.resolvedModel]?.unlisted_since;
+    if (event.estimated_cost_usd !== null && unlistedSince) {
+      const warning = `'${resolved.resolvedModel}' is no longer on its provider's pricing page `
+        + `(checked ${unlistedSince}), so its cost uses the last published price.`;
+      if (!event.vetch_warnings.includes(warning)) {
+        event.vetch_warnings.push(warning);
+      }
+    }
+
+    if (cacheReadTokens > 0 && event.estimated_cost_usd !== null && !cost.cachedPriceKnown) {
+      const warning = `No published price for cached input on '${event.model}': its `
+        + `${cacheReadTokens} cached tokens are priced at the full input rate, so the cost `
+        + "is an upper bound.";
       if (!event.vetch_warnings.includes(warning)) {
         event.vetch_warnings.push(warning);
       }
@@ -522,6 +563,7 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
         event.model,
         0,
         cacheCreationTokens,
+        pricedAt,
       ).totalCost;
       event.cache_cost_saving_usd = Math.max(
         0,
@@ -837,16 +879,49 @@ function calculateEnergy(
   };
 }
 
+/**
+ * The pricing row as it applies on `at`, in UTC. Mirrors Python's
+ * `effective_price`: the first period whose [effective_from, effective_until)
+ * contains the date overrides the row's price fields; outside every period the
+ * row's own price applies.
+ */
+export function effectivePrice(entry: PricingEntry, at: Date = new Date()): PricingEntry {
+  const periods = entry.price_periods;
+  if (!Array.isArray(periods) || periods.length === 0) {
+    return entry;
+  }
+  const day = at.toISOString().slice(0, 10);
+  for (const period of periods) {
+    const start = period.effective_from;
+    const end = period.effective_until;
+    if ((start === undefined || start <= day) && (end === undefined || day < end)) {
+      const merged: PricingEntry = { ...entry };
+      if (period.usd_per_1k_input !== undefined) merged.usd_per_1k_input = period.usd_per_1k_input;
+      if (period.usd_per_1k_output !== undefined) merged.usd_per_1k_output = period.usd_per_1k_output;
+      if (period.cache_read_discount !== undefined) {
+        merged.cache_read_discount = period.cache_read_discount;
+      }
+      return merged;
+    }
+  }
+  return entry;
+}
+
 function calculateCost(
   inputTokens: number,
   outputTokens: number,
   model: string,
   cacheReadTokens: number,
   cacheCreationTokens: number,
+  at: Date = new Date(),
 ): CostResult {
   const resolved = resolveModelMatch(model);
   if (
-    !resolved.known || !(resolved.resolvedModel in PRICING) || !priceApplies(model, resolved)
+    !resolved.known
+    || !(resolved.resolvedModel in PRICING)
+    || !priceApplies(model, resolved)
+    // Open weights have no provider list price; the cost depends on the host.
+    || PRICING[resolved.resolvedModel]!.cost_scope === "model_license_only"
   ) {
     return {
       totalCost: 0,
@@ -855,14 +930,18 @@ function calculateCost(
       cacheWriteCost: 0,
       cacheReadCost: 0,
       billingTier: "none",
+      cachedPriceKnown: false,
     };
   }
 
-  const entry = PRICING[resolved.resolvedModel]!;
+  const entry = effectivePrice(PRICING[resolved.resolvedModel]!, at);
   const tierThreshold = entry.tier_threshold ?? null;
   const tierMultiplierInput = entry.tier_multiplier_input ?? entry.tier_multiplier ?? null;
   const tierMultiplierOutput = entry.tier_multiplier_output ?? entry.tier_multiplier ?? null;
-  const cacheReadDiscount = entry.cache_read_discount ?? 0.1;
+  // A row without a published cached-input price charges cached tokens at the
+  // full input rate: an upper bound, never a discount nobody published.
+  const cachedPriceKnown = entry.cache_read_discount !== undefined;
+  const cacheReadDiscount = entry.cache_read_discount ?? 1.0;
   const cacheCreationPremium = entry.cache_creation_premium ?? 1.0;
   const longContext = tierThreshold !== null && inputTokens > tierThreshold;
   const inputTierMultiplier = longContext && tierMultiplierInput !== null
@@ -908,6 +987,7 @@ function calculateCost(
     cacheWriteCost,
     cacheReadCost,
     billingTier: "list",
+    cachedPriceKnown,
   };
 }
 
@@ -936,7 +1016,7 @@ function calculateCarbon(
   const [pue, pueTier, pueSource] = getProviderPue(model, providerHint);
   const intensity = sanitizeIntensity(gridIntensityGco2eKwh);
   return {
-    carbonG: energyWh * pue * intensity / 1000,
+    carbonG: intensity === null ? null : energyWh * pue * intensity / 1000,
     pue,
     pueTier,
     pueSource,
@@ -1058,7 +1138,7 @@ const ZONE_RE = /^[A-Z]{2}(-[A-Z0-9]+)*$/;
 function getCarbonIntensity(region: string | null | undefined): GridIntensity {
   if (!region) {
     return {
-      intensity: numericOrDefault(GLOBAL_AVERAGES.global, 436),
+      intensity: numericOrDefault(GLOBAL_AVERAGES.global, 459),
       signalQuality: "unknown",
       timestamp: null,
     };
@@ -1077,7 +1157,7 @@ function getCarbonIntensity(region: string | null | undefined): GridIntensity {
   }
 
   return {
-    intensity: numericOrDefault(GLOBAL_AVERAGES.global, 436),
+    intensity: numericOrDefault(GLOBAL_AVERAGES.global, 459),
     signalQuality: "blind",
     timestamp: null,
   };
@@ -1185,14 +1265,15 @@ function getUncertaintyPct(tier: number): number {
   return TIER_UNCERTAINTY_PCT[tier] ?? 1000;
 }
 
-function sanitizeIntensity(value: number): number {
-  if (Number.isNaN(value)) {
-    return 0;
+// A defensive ceiling, as in Python's MAX_GRID_INTENSITY_GCO2E_KWH.
+const MAX_GRID_INTENSITY_GCO2E_KWH = 2000;
+
+/** Null for a value that is not a finite number of zero or more: carbon is then unknown. */
+function sanitizeIntensity(value: number): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
   }
-  if (!Number.isFinite(value) || value > 2000) {
-    return 2000;
-  }
-  return value;
+  return Math.min(value, MAX_GRID_INTENSITY_GCO2E_KWH);
 }
 
 function extractCountryCode(region: string): string | null {

@@ -31,6 +31,7 @@ from vetch.schema import (
     CapabilityRef,
     InferenceEvent,
     Usage,
+    is_carbon_unknown,
     is_unpriced,
     validate_energy_override,
 )
@@ -391,6 +392,7 @@ class VetchContext:
         self._total_carbon_g = 0.0
         self._total_cost_usd = 0.0
         self._unpriced_calls = 0
+        self._carbon_unknown_calls = 0
 
         # Fail-loud: surface an unrecognised provider_hint (validated above).
         if self._provider_hint_warning:
@@ -461,8 +463,17 @@ class VetchContext:
 
     @property
     def total_carbon_g(self) -> float:
-        """Estimated carbon of every call recorded in this context (gCO2e)."""
+        """Estimated carbon of every call recorded in this context (gCO2e).
+
+        Calls without a carbon figure are not in this sum; see
+        ``carbon_unknown_calls``.
+        """
         return self._total_carbon_g
+
+    @property
+    def carbon_unknown_calls(self) -> int:
+        """Calls with no carbon figure, so ``total_carbon_g`` omits them."""
+        return self._carbon_unknown_calls
 
     @property
     def total_cost_usd(self) -> float:
@@ -485,6 +496,8 @@ class VetchContext:
             self._total_cost_usd += event.get("estimated_cost_usd") or 0.0
             if is_unpriced(event):
                 self._unpriced_calls += 1
+            if is_carbon_unknown(event):
+                self._carbon_unknown_calls += 1
 
     @property
     def tracking_disabled(self) -> bool:
@@ -860,6 +873,7 @@ class VetchContext:
         model_match = metrics.model_match
         carbon_g = metrics.carbon_g
         pue = metrics.pue
+        facility_energy_wh = metrics.facility_energy_wh
         pue_tier = metrics.pue_tier
         pue_source = metrics.pue_source
         water_l = metrics.water_l
@@ -909,17 +923,27 @@ class VetchContext:
         if usage and isinstance(usage, dict):
             multimodal = bool(usage.get("image") or usage.get("audio") or usage.get("video"))
 
-        # Detect batch API usage (OpenAI Batch API gets 50% cost discount)
-        is_batch = False
-        if model and provider:
+        # The mode the provider reports it served and billed the call in (flex,
+        # fast, batch, US-only inference) and server-side tool fees.
+        price_mode = captured.price_mode if captured is not None else None
+        reported_batch = (
+            str((price_mode or {}).get("service_tier") or "").lower() == "batch"
+        )
+
+        # Detect batch API usage from the model name. A batch tier the provider
+        # reports is priced from the registry's price_modes below; applying the
+        # name rule as well would discount the call twice.
+        is_batch = reported_batch
+        name_batch = False
+        if model and provider and not reported_batch:
             model_lower = model.lower()
             if "batch" in model_lower or (
                 provider == "openai" and billing_tier and "batch" in billing_tier.lower()
             ):
-                is_batch = True
+                is_batch = name_batch = True
 
         # Apply batch API discount (OpenAI Batch API is 50% off list price)
-        if is_batch and cost_usd is not None:
+        if name_batch and cost_usd is not None:
             cost_usd *= 0.5
             cost_in_usd = cost_in_usd * 0.5 if cost_in_usd is not None else None
             cost_out_usd = cost_out_usd * 0.5 if cost_out_usd is not None else None
@@ -933,9 +957,6 @@ class VetchContext:
             if billing_tier and "batch" not in billing_tier.lower():
                 billing_tier = f"{billing_tier} (batch 50% discount)"
 
-        # The mode the provider reports it served and billed the call in (flex,
-        # fast, batch, US-only inference) and server-side tool fees.
-        price_mode = captured.price_mode if captured is not None else None
         service_tier: str | None = None
         tool_cost_usd: float | None = None
         if price_mode:
@@ -1024,6 +1045,7 @@ class VetchContext:
             usage=usage,
             accumulated_chars=accumulated_chars if is_stream else None,
             estimated_energy_wh=energy_wh,
+            estimated_facility_energy_wh=facility_energy_wh,
             estimated_carbon_g=carbon_g,
             estimated_water_l=water_l,
             estimated_cost_usd=cost_usd,

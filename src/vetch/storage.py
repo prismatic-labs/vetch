@@ -35,6 +35,16 @@ _EXPERIMENTAL_WARNING_ISSUED = False
 DB_PATH = Path.home() / ".vetch" / "usage.db"
 _STORAGE_ENABLED = False
 
+# Events Vetch saw but could not save, per day and reason (see _record_loss).
+_LOST_EVENTS_DDL = """
+    CREATE TABLE IF NOT EXISTS lost_events (
+        day TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        events INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, reason)
+    )
+"""
+
 # Connection pool for efficient SQLite access
 _connection_pool: sqlite3.Connection | None = None
 _connection_lock = threading.Lock()
@@ -50,9 +60,10 @@ _DEFAULT_RAW_RETENTION_DAYS = 90
 class _StoredEvent:
     event_row: tuple[Any, ...]
     aggregate_rows: tuple[
-        tuple[str, str, str, int, int, int, float, float, float, float, float, float, int],
+        tuple[str, str, str, int, int, int, float, float, float, float, float, float, int, int],
         ...,
     ]
+    day: str = ""
 
 
 _STOP_WRITER = object()
@@ -64,6 +75,123 @@ _writes_since_maintenance = 0
 
 
 _inherited_connections: list[sqlite3.Connection] = []
+
+# Events this process could not save, by reason. The counts are cumulative for
+# the process. ``_unrecorded_losses`` holds the ones not yet written to the
+# lost_events table, keyed by (day, reason); a later successful write records
+# them, so a report can say what it is missing.
+_LOSS_REASONS = ("queue_full", "enqueue_error", "write_error")
+_loss_lock = threading.Lock()
+_loss_counts: dict[str, int] = dict.fromkeys(_LOSS_REASONS, 0)
+_unrecorded_losses: dict[tuple[str, str], int] = {}
+_loss_warned: set[str] = set()
+_last_storage_error: str | None = None
+
+
+@dataclass(frozen=True)
+class StorageFlushResult:
+    """What :func:`flush_storage` found.
+
+    ``failed_writes`` and ``dropped_events`` count every event this process has
+    lost since it started (or forked), not only during this flush.
+
+    An in-memory queue cannot report events lost when the process is killed or
+    the machine stops before they are written; these counts cover the losses
+    Vetch can see.
+    """
+
+    drained: bool
+    """Every queued event was handled before the timeout."""
+    pending_events: int
+    """Events still queued when the flush returned."""
+    failed_writes: int
+    """Events this process could not write to the database."""
+    dropped_events: int
+    """Events this process dropped before queueing them (queue full or an error)."""
+    last_error: str | None = None
+    """The most recent storage error, if any."""
+
+    @property
+    def ok(self) -> bool:
+        """True when the queue drained and this process has lost no events."""
+        return self.drained and self.failed_writes == 0 and self.dropped_events == 0
+
+
+def _reset_loss_state() -> None:
+    """Forget every loss count (a forked child, and tests)."""
+    global _loss_lock, _loss_counts, _unrecorded_losses, _loss_warned, _last_storage_error
+    _loss_lock = threading.Lock()
+    _loss_counts = dict.fromkeys(_LOSS_REASONS, 0)
+    _unrecorded_losses = {}
+    _loss_warned = set()
+    _last_storage_error = None
+
+
+def _record_loss(reason: str, count: int, day: str, error: str | None = None) -> None:
+    """Count lost events, and warn the first time each kind of loss happens."""
+    global _last_storage_error
+    if count <= 0:
+        return
+    with _loss_lock:
+        _loss_counts[reason] = _loss_counts.get(reason, 0) + count
+        key = (day, reason)
+        _unrecorded_losses[key] = _unrecorded_losses.get(key, 0) + count
+        if error is not None:
+            _last_storage_error = error
+        first = reason not in _loss_warned
+        _loss_warned.add(reason)
+    messages = {
+        "queue_full": "Vetch storage queue is full; dropping local usage events",
+        "enqueue_error": "Vetch could not queue a usage event for local storage",
+        "write_error": "Vetch could not write usage events to local storage",
+    }
+    detail = f": {error}" if error else ""
+    if first:
+        logger.warning(
+            "%s%s. Reports will say how many are missing; "
+            "vetch.flush_storage() returns the counts.",
+            messages.get(reason, "Vetch lost usage events"),
+            detail,
+        )
+    else:
+        logger.debug("%s%s", messages.get(reason, "Vetch lost usage events"), detail)
+
+
+def _storage_counts() -> tuple[int, int, str | None]:
+    with _loss_lock:
+        failed = _loss_counts.get("write_error", 0)
+        dropped = _loss_counts.get("queue_full", 0) + _loss_counts.get("enqueue_error", 0)
+        return failed, dropped, _last_storage_error
+
+
+def _take_unrecorded_losses() -> dict[tuple[str, str], int]:
+    with _loss_lock:
+        return dict(_unrecorded_losses)
+
+
+def _mark_losses_recorded(recorded: dict[tuple[str, str], int]) -> None:
+    with _loss_lock:
+        for key, count in recorded.items():
+            left = _unrecorded_losses.get(key, 0) - count
+            if left > 0:
+                _unrecorded_losses[key] = left
+            else:
+                _unrecorded_losses.pop(key, None)
+
+
+def _insert_losses(cursor: sqlite3.Cursor, losses: dict[tuple[str, str], int]) -> None:
+    if not losses:
+        return
+    # The table is created here too, so a database whose migration failed cannot
+    # make the batch carrying these counts fail, and lose its events as well.
+    cursor.execute(_LOST_EVENTS_DDL)
+    cursor.executemany(
+        """
+        INSERT INTO lost_events (day, reason, events) VALUES (?, ?, ?)
+        ON CONFLICT(day, reason) DO UPDATE SET events = events + excluded.events
+        """,
+        [(day, reason, count) for (day, reason), count in sorted(losses.items())],
+    )
 
 
 def _after_fork_in_child() -> None:
@@ -81,6 +209,8 @@ def _after_fork_in_child() -> None:
     _write_queue = None
     _writer_thread = None
     _writer_lock = threading.Lock()
+    # The parent's losses are the parent's to report.
+    _reset_loss_state()
 
 
 if hasattr(os, "register_at_fork"):
@@ -247,9 +377,11 @@ def _init_db() -> None:
                 cache_energy_saving_wh REAL NOT NULL DEFAULT 0.0,
                 cache_carbon_saving_g REAL NOT NULL DEFAULT 0.0,
                 unpriced_requests INTEGER NOT NULL DEFAULT 0,
+                carbon_unknown_requests INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (day, dimension, value)
             )
         """)
+        cursor.execute(_LOST_EVENTS_DDL)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_daily_usage_day ON daily_usage(day)")
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_daily_usage_dimension "
@@ -319,12 +451,19 @@ def _migrate_db() -> None:
                 "ALTER TABLE daily_usage ADD COLUMN "
                 "cache_carbon_saving_g REAL NOT NULL DEFAULT 0.0"
             )
-        # v0.13.1: calls with no known price, so totals can say what they leave out
+        # v0.13.0: calls with no known price, so totals can say what they leave out
         if "unpriced_requests" not in daily_cols:
             conn.execute(
                 "ALTER TABLE daily_usage ADD COLUMN "
                 "unpriced_requests INTEGER NOT NULL DEFAULT 0"
             )
+        # v0.13.1: calls with no carbon figure, and events that were never saved
+        if "carbon_unknown_requests" not in daily_cols:
+            conn.execute(
+                "ALTER TABLE daily_usage ADD COLUMN "
+                "carbon_unknown_requests INTEGER NOT NULL DEFAULT 0"
+            )
+        conn.execute(_LOST_EVENTS_DDL)
 
         # v0.7.0: interventions table
         conn.execute("""
@@ -361,14 +500,15 @@ def store_event(event: InferenceEvent) -> None:
     if not _STORAGE_ENABLED:
         return
 
+    day = _event_day(event)
     try:
         stored = _prepare_stored_event(event)
         writer_queue = _ensure_writer_running()
         writer_queue.put_nowait(stored)
     except queue.Full:
-        logger.warning("Vetch storage queue is full; dropping local usage event")
+        _record_loss("queue_full", 1, day)
     except Exception as exc:
-        logger.debug("Failed to enqueue event for local storage: %s", exc)
+        _record_loss("enqueue_error", 1, day, error=f"{type(exc).__name__}: {exc}")
 
 
 def store_intervention(
@@ -413,32 +553,48 @@ def store_intervention(
         logger.debug("Failed to store intervention: %s", exc)
 
 
-def flush_storage(timeout: float | None = 5.0) -> None:
-    """Wait until pending storage writes are durable.
+def flush_storage(timeout: float | None = 5.0) -> StorageFlushResult:
+    """Wait until queued events are written, and say what could not be saved.
 
     Reads call this automatically so reports remain deterministic even though
     writes are asynchronous.
+
+    Returns:
+        A :class:`StorageFlushResult`: whether the queue drained, how many
+        events are still pending, and how many this process has lost so far.
     """
     from vetch._streams import drain_abandoned_streams
 
     drain_abandoned_streams()
     writer_queue = _write_queue
     writer = _writer_thread
+
+    def result(pending: int) -> StorageFlushResult:
+        failed, dropped, last_error = _storage_counts()
+        return StorageFlushResult(
+            drained=pending == 0,
+            pending_events=pending,
+            failed_writes=failed,
+            dropped_events=dropped,
+            last_error=last_error,
+        )
+
     if writer_queue is None:
-        return
+        return result(0)
     if writer is not None and not writer.is_alive() and not writer_queue.empty():
         logger.debug("Vetch storage writer is not running; pending events may be delayed")
-        return
+        return result(writer_queue.unfinished_tasks)
 
     if timeout is None:
         writer_queue.join()
-        return
+        return result(0)
 
     deadline = time.monotonic() + timeout
     while writer_queue.unfinished_tasks and time.monotonic() < deadline:
         time.sleep(0.01)
     if writer_queue.unfinished_tasks:
         logger.warning("Timed out waiting for Vetch storage queue to flush")
+    return result(writer_queue.unfinished_tasks)
 
 
 def shutdown_storage() -> None:
@@ -454,6 +610,7 @@ def shutdown_storage() -> None:
         flush_storage(timeout=None)
         writer_queue.put(_STOP_WRITER)
         writer.join(timeout=2.0)
+    _write_pending_losses()
 
     _write_queue = None
     _writer_thread = None
@@ -514,18 +671,83 @@ def _writer_loop() -> None:
             batch.append(cast(_StoredEvent, next_item))
 
         try:
-            conn = _get_connection()
-            with _connection_lock:
-                cursor = conn.cursor()
-                for stored in batch:
-                    _insert_stored_event(cursor, stored)
-                _maybe_auto_compact_locked(cursor, len(batch))
-                conn.commit()
-        except Exception as exc:
-            logger.debug("Failed to write Vetch storage batch: %s", exc)
+            _write_batch(batch)
         finally:
             for _ in batch:
                 writer_queue.task_done()
+
+
+# A busy or locked database is the one failure worth a second try: another
+# process held the write lock for longer than busy_timeout.
+_WRITE_RETRY_DELAY_S = 0.2
+
+
+def _write_batch(batch: list[_StoredEvent]) -> None:
+    """Write one batch in one transaction, retrying once if the database is busy.
+
+    Event inserts are keyed by event_id and the daily totals only move when the
+    event row is new, so a retry after a rollback cannot count an event twice.
+    Events that still fail are counted as lost (see :func:`flush_storage`).
+    """
+    for attempt in (1, 2):
+        losses = _take_unrecorded_losses()
+        try:
+            conn = _get_connection()
+            with _connection_lock:
+                try:
+                    cursor = conn.cursor()
+                    for stored in batch:
+                        _insert_stored_event(cursor, stored)
+                    _insert_losses(cursor, losses)
+                    _maybe_auto_compact_locked(cursor, len(batch))
+                    conn.commit()
+                except BaseException:
+                    _rollback_quietly(conn)
+                    raise
+            _mark_losses_recorded(losses)
+            return
+        except sqlite3.OperationalError as exc:
+            if attempt == 1:
+                time.sleep(_WRITE_RETRY_DELAY_S)
+                continue
+            _record_batch_failure(batch, exc)
+        except Exception as exc:
+            _record_batch_failure(batch, exc)
+            return
+
+
+def _record_batch_failure(batch: list[_StoredEvent], exc: Exception) -> None:
+    by_day: dict[str, int] = {}
+    for stored in batch:
+        by_day[stored.day] = by_day.get(stored.day, 0) + 1
+    for day, count in by_day.items():
+        _record_loss("write_error", count, day, error=f"{type(exc).__name__}: {exc}")
+
+
+def _rollback_quietly(conn: sqlite3.Connection) -> None:
+    try:
+        conn.rollback()
+    except sqlite3.Error as exc:
+        logger.debug("Vetch storage rollback failed: %s", exc)
+
+
+def _write_pending_losses() -> None:
+    """Record losses that no later write carried to the database (at shutdown)."""
+    losses = _take_unrecorded_losses()
+    if not losses or not _STORAGE_ENABLED:
+        return
+    try:
+        conn = _get_connection()
+        with _connection_lock:
+            try:
+                _insert_losses(conn.cursor(), losses)
+                conn.commit()
+            except BaseException:
+                _rollback_quietly(conn)
+                raise
+        _mark_losses_recorded(losses)
+    except Exception as exc:
+        logger.debug("Vetch could not record its lost-event counts: %s", exc)
 
 
 def _prepare_stored_event(event: InferenceEvent) -> _StoredEvent:
@@ -550,27 +772,28 @@ def _prepare_stored_event(event: InferenceEvent) -> _StoredEvent:
     cache_cost_saving = _float_or_zero(event.get("cache_cost_saving_usd"))
     cache_energy_saving = _float_or_zero(event.get("cache_energy_saving_wh"))
     cache_carbon_saving = _float_or_zero(event.get("cache_carbon_saving_g"))
-    from vetch.schema import is_unpriced
+    from vetch.schema import is_carbon_unknown, is_unpriced
 
     unpriced = 1 if is_unpriced(event) else 0
+    carbon_unknown = 1 if is_carbon_unknown(event) else 0
 
     aggregate_rows: list[
-        tuple[str, str, str, int, int, int, float, float, float, float, float, float, int]
+        tuple[str, str, str, int, int, int, float, float, float, float, float, float, int, int]
     ] = [
         (
             day, "all", "all", 1, input_tokens, output_tokens, energy_wh, carbon_g,
             cost_usd, cache_cost_saving, cache_energy_saving, cache_carbon_saving,
-            unpriced,
+            unpriced, carbon_unknown,
         ),
         (
             day, "model", model, 1, input_tokens, output_tokens, energy_wh, carbon_g,
             cost_usd, cache_cost_saving, cache_energy_saving, cache_carbon_saving,
-            unpriced,
+            unpriced, carbon_unknown,
         ),
         (
             day, "provider", provider, 1, input_tokens, output_tokens, energy_wh,
             carbon_g, cost_usd, cache_cost_saving, cache_energy_saving,
-            cache_carbon_saving, unpriced,
+            cache_carbon_saving, unpriced, carbon_unknown,
         ),
     ]
     for key, value in tags_dict.items():
@@ -590,6 +813,7 @@ def _prepare_stored_event(event: InferenceEvent) -> _StoredEvent:
                     cache_energy_saving,
                     cache_carbon_saving,
                     unpriced,
+                    carbon_unknown,
                 )
             )
 
@@ -611,7 +835,19 @@ def _prepare_stored_event(event: InferenceEvent) -> _StoredEvent:
             json.dumps(event),
         ),
         aggregate_rows=tuple(aggregate_rows),
+        day=day,
     )
+
+
+def _event_day(event: Any) -> str:
+    """The UTC day an event belongs to, for counting it when it can't be saved."""
+    try:
+        timestamp = str(event.get("timestamp") or "")
+    except Exception:
+        timestamp = ""
+    if len(timestamp) >= 10 and timestamp[4] == "-" and timestamp[7] == "-":
+        return timestamp[:10]
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 def _insert_stored_event(cursor: sqlite3.Cursor, stored: _StoredEvent) -> None:
@@ -635,8 +871,8 @@ def _insert_stored_event(cursor: sqlite3.Cursor, stored: _StoredEvent) -> None:
             day, dimension, value, requests, input_tokens, output_tokens,
             energy_wh, carbon_g, cost_usd,
             cache_cost_saving_usd, cache_energy_saving_wh, cache_carbon_saving_g,
-            unpriced_requests
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            unpriced_requests, carbon_unknown_requests
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(day, dimension, value) DO UPDATE SET
             requests = requests + excluded.requests,
             input_tokens = input_tokens + excluded.input_tokens,
@@ -647,7 +883,8 @@ def _insert_stored_event(cursor: sqlite3.Cursor, stored: _StoredEvent) -> None:
             cache_cost_saving_usd = cache_cost_saving_usd + excluded.cache_cost_saving_usd,
             cache_energy_saving_wh = cache_energy_saving_wh + excluded.cache_energy_saving_wh,
             cache_carbon_saving_g = cache_carbon_saving_g + excluded.cache_carbon_saving_g,
-            unpriced_requests = unpriced_requests + excluded.unpriced_requests
+            unpriced_requests = unpriced_requests + excluded.unpriced_requests,
+            carbon_unknown_requests = carbon_unknown_requests + excluded.carbon_unknown_requests
         """,
         stored.aggregate_rows,
     )
@@ -661,6 +898,23 @@ def _maybe_auto_compact_locked(cursor: sqlite3.Cursor, writes: int) -> None:
     _writes_since_maintenance = 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=_DEFAULT_RAW_RETENTION_DAYS)).date()
     cursor.execute("DELETE FROM events WHERE substr(timestamp, 1, 10) < ?", (cutoff.isoformat(),))
+
+
+def _lost_events_locked(cursor: sqlite3.Cursor, day_start: str, day_end: str) -> dict[str, int]:
+    """Events lost per reason between two UTC days, inclusive.
+
+    The losses are not split by model or tag, so they are reported whatever
+    filter a query uses.
+    """
+    try:
+        cursor.execute(
+            "SELECT reason, SUM(events) AS events FROM lost_events "
+            "WHERE day BETWEEN ? AND ? GROUP BY reason ORDER BY reason",
+            (day_start, day_end),
+        )
+    except sqlite3.OperationalError:
+        return {}  # a database from before 0.13.1 that no writer has migrated yet
+    return {str(row[0]): int(row[1]) for row in cursor.fetchall() if row[1]}
 
 
 def _float_or_zero(value: Any) -> float:
@@ -694,6 +948,10 @@ class UsageSummary:
         self.total_cost_usd = 0.0
         # Requests to models with no known price; total_cost_usd omits them.
         self.unpriced_requests = 0
+        # Requests with no carbon figure; total_carbon_g omits them.
+        self.carbon_unknown_requests = 0
+        # Events Vetch saw but could not save, by reason; no total includes them.
+        self.lost_events: dict[str, int] = {}
         self.total_cache_cost_saving_usd = 0.0
         self.total_cache_energy_saving_wh = 0.0
         self.total_cache_carbon_saving_g = 0.0
@@ -715,6 +973,8 @@ class UsageSummary:
                 "carbon_g": self.total_carbon_g,
                 "cost_usd": self.total_cost_usd,
                 "unpriced_requests": self.unpriced_requests,
+                "carbon_unknown_requests": self.carbon_unknown_requests,
+                "lost_events": dict(self.lost_events),
                 "cache_cost_saving_usd": self.total_cache_cost_saving_usd,
                 "cache_energy_saving_wh": self.total_cache_energy_saving_wh,
                 "cache_carbon_saving_g": self.total_cache_carbon_saving_g,
@@ -779,6 +1039,8 @@ def query_usage(
                 COALESCE(SUM(cost_usd), 0.0) as total_cost_usd,
                 COALESCE(SUM(cost_usd IS NULL AND input_tokens + output_tokens > 0), 0)
                     as unpriced_requests,
+                COALESCE(SUM(carbon_g IS NULL AND input_tokens + output_tokens > 0), 0)
+                    as carbon_unknown_requests,
                 COALESCE(SUM(cache_cost_saving_usd), 0.0) as total_cache_cost_saving_usd,
                 COALESCE(SUM(cache_energy_saving_wh), 0.0) as total_cache_energy_saving_wh,
                 COALESCE(SUM(cache_carbon_saving_g), 0.0) as total_cache_carbon_saving_g
@@ -807,9 +1069,14 @@ def query_usage(
             summary.total_carbon_g = totals_row['total_carbon_g']
             summary.total_cost_usd = totals_row['total_cost_usd']
             summary.unpriced_requests = totals_row['unpriced_requests']
+            summary.carbon_unknown_requests = totals_row['carbon_unknown_requests']
             summary.total_cache_cost_saving_usd = totals_row['total_cache_cost_saving_usd']
             summary.total_cache_energy_saving_wh = totals_row['total_cache_energy_saving_wh']
             summary.total_cache_carbon_saving_g = totals_row['total_cache_carbon_saving_g']
+
+        summary.lost_events = _lost_events_locked(
+            cursor, start.date().isoformat(), end.date().isoformat()
+        )
 
         # Query 1b: Intervention totals from the dedicated table.
         intv_query = """
@@ -1046,10 +1313,12 @@ def query_daily_usage(
         else:
             unsupported_filter = True
 
+    conn = _get_connection()
+    with _connection_lock:
+        summary.lost_events = _lost_events_locked(conn.cursor(), day_start, day_end)
     if unsupported_filter:
         return summary
 
-    conn = _get_connection()
     with _connection_lock:
         cursor = conn.cursor()
 
@@ -1067,7 +1336,8 @@ def query_daily_usage(
                     COALESCE(SUM(cache_cost_saving_usd), 0.0) as total_cache_cost_saving_usd,
                     COALESCE(SUM(cache_energy_saving_wh), 0.0) as total_cache_energy_saving_wh,
                     COALESCE(SUM(cache_carbon_saving_g), 0.0) as total_cache_carbon_saving_g,
-                    COALESCE(SUM(unpriced_requests), 0) as unpriced_requests
+                    COALESCE(SUM(unpriced_requests), 0) as unpriced_requests,
+                    COALESCE(SUM(carbon_unknown_requests), 0) as carbon_unknown_requests
                 FROM daily_usage
                 WHERE day BETWEEN ? AND ?
                   AND dimension = ?
@@ -1088,7 +1358,8 @@ def query_daily_usage(
                     COALESCE(SUM(cache_cost_saving_usd), 0.0) as total_cache_cost_saving_usd,
                     COALESCE(SUM(cache_energy_saving_wh), 0.0) as total_cache_energy_saving_wh,
                     COALESCE(SUM(cache_carbon_saving_g), 0.0) as total_cache_carbon_saving_g,
-                    COALESCE(SUM(unpriced_requests), 0) as unpriced_requests
+                    COALESCE(SUM(unpriced_requests), 0) as unpriced_requests,
+                    COALESCE(SUM(carbon_unknown_requests), 0) as carbon_unknown_requests
                 FROM daily_usage
                 WHERE day BETWEEN ? AND ?
                   AND dimension = 'all'
@@ -1108,6 +1379,7 @@ def query_daily_usage(
             summary.total_cache_energy_saving_wh = float(totals_row["total_cache_energy_saving_wh"])
             summary.total_cache_carbon_saving_g = float(totals_row["total_cache_carbon_saving_g"])
             summary.unpriced_requests = int(totals_row["unpriced_requests"])
+            summary.carbon_unknown_requests = int(totals_row["carbon_unknown_requests"])
 
         if filter_dim == "model" and filter_val is not None:
             summary.by_model[filter_val] = {

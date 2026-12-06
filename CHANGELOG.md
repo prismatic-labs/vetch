@@ -7,6 +7,133 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-06
+
+### Fixed: figures that looked complete but were not
+
+- **A broken grid reading gave zero carbon.** A grid intensity that is not a
+  number (NaN) became 0 gCO2e/kWh, so the call looked carbon-free; infinity became
+  2,000. Both now give unknown carbon with a warning on the event, and a bad value
+  from Electricity Maps or the cache file falls back to the annual average. A
+  finite reading above 2,000 gCO2e/kWh is still capped, and the event says so.
+- **Calls without a carbon figure were added as zero.** Session, `wrap()`, stats,
+  storage, `vetch report`, the audit, the CI summary and the MCP tools now leave
+  them out of the carbon total and count them (`carbon_unknown_calls`,
+  `carbon_unknown_requests`), as they already did for calls without a price.
+- **Storage could lose events while the flush said it was done.** A failed batch
+  was logged at debug level and marked as written. Vetch now rolls the batch
+  back, retries once when the database is busy, warns the first time each kind of
+  loss happens, and records the counts in the database at the next successful
+  write. `vetch.flush_storage()` returns them (`StorageFlushResult`), and
+  `vetch audit` and `vetch report` say how many calls in the period were never
+  saved.
+- **Batch calls were discounted twice** when the model name contained "batch" and
+  the provider also reported the batch tier. The reported tier now wins.
+- **Gemini 3.6 and 3.8 Flash were priced at the 2027 rate.** Pricing rows can now
+  carry dated `price_periods`, and these two charge the introductory $0.75/$3.75
+  per million tokens through 31 December 2026 and $1.50/$7.50 from 1 January 2027,
+  by the date of the call. The JS package and the calculator page choose the same
+  price. A Vertex AI call priced from a Gemini Developer API row carries a warning.
+- **The MCP compare tool named a greenest model from guesses.** It now names one
+  only when every model's energy is measured or benchmark-derived (tiers 0 to 2),
+  and says why when it can't.
+- **JS package:** cached input on a model with no published cached price was
+  charged at a 90% discount. It is now charged at the full input rate with a
+  warning, as in Python.
+- **The test suite posted events to example.com.** One test left an HTTP exporter
+  attached for the rest of the run. Tests now cannot reach the network.
+- **OpenTelemetry exported unknown carbon and energy as 0**, and the LangChain and
+  LlamaIndex handlers added a missing cost or carbon figure as zero. Spans now
+  leave an unknown figure off, and the handlers count `unpriced_calls` and
+  `carbon_unknown_calls` and average cost over the calls with a price.
+- **`uninstrument()` after `wrap()` alone** returned `True` and left the SDK
+  hooks, the import hook and the thread-pool wrapper in place. It now removes
+  them however they were installed.
+- **Open-weight models were priced at $0.** The Llama, Mixtral and Gemma rows
+  carried a $0 list price, so a Llama call was reported as free on AWS, where
+  Bedrock charges for it. Their cost is now blank unless the call is self-hosted
+  (then $0), and the warning says why. The calculator page shows "no list price".
+- **gpt-5.4 and gpt-5.4-pro had no long-context price.** Above 272K input tokens
+  OpenAI charges twice the input price and one and a half times the output
+  price; Vetch charged the short-context rate.
+
+### Changed
+
+- **The CI summary is opt-in.** Vetch used to print it to stdout in any job with
+  `CI=true` or `GITHUB_ACTIONS=true`, which can break a job that reads its own
+  output. Set `VETCH_CI_SUMMARY=1` to get it.
+
+- **Live grid data never delays a call.** With `ELECTRICITY_MAPS_API_KEY` set and
+  an empty cache, the lookup ran inside the LLM call, for up to 1.5 seconds.
+  Calls now use the cached or annual value at once and refresh it on a background
+  thread, one lookup per region at a time. An event keeps the value it was
+  computed with. `vetch estimate`, `vetch compare` and the MCP tools still wait
+  for the live value.
+- **"Input similarity" is now "repeated input length"**, which is what it
+  measures: the share of recent calls with the same input token count. It does
+  not compare content. `stats.summary()` reports `recent_repeated_input_length`;
+  `recent_input_similarity` is the same value under its old name and will be
+  removed in a later release. The ZOMBIE-001 threshold key is
+  `repeated_input_length`, and `input_similarity` still works. JS advisory
+  evidence gains `repeatedInputLength`.
+
+- **Grid averages are Ember's figures for 2025** (lifecycle gCO2e per kWh
+  generated, CC BY 4.0), in place of round numbers from January 2024 with no
+  stated source. Every value names its area and year, and
+  `scripts/build_grid_averages.py` rebuilds the file. The world average moves
+  from 436 to 459 gCO2e/kWh, and some regions move a lot: the Netherlands from
+  410 to 254, Oregon from 120 to 200, and Montréal from 40 to 192, the national
+  figure, because Ember has no provincial data (this overstates Québec's mostly
+  hydro grid; see docs/region-config.md).
+- **Every price is dated and sourced.** Each row says when its price was checked
+  against the provider's page (`as_of`), or since when the provider no longer
+  lists it (`unlisted_since`), and gives that page's URL (`source`). Every Gemini
+  row also says which billing surface its price is for (`billing_route`), so a
+  Vertex AI call priced from a Gemini API row carries a warning. All 61 listed
+  prices were checked on 2026-12-06 or the day before. The 25 rows for models
+  no longer listed, including Gemini 2.5 Flash and 3.5 Flash, keep their last
+  published price, and each call to one carries a warning. CI fails a row
+  without a date or a source.
+
+### Added
+
+- **AI SDK 7.** `@prismatic-labs/vetch-ai-sdk` accepts `ai` 6 or 7. Its types now
+  come from the installed `ai`, so `withVetch` and `createVetchMiddleware` compile
+  with AI SDK 7's `LanguageModelV4` models and are unchanged on AI SDK 6. A call
+  AI SDK 7 reports as `interrupted` (the provider's stream ended early) is recorded
+  as incomplete, with the warning `output_interrupted_partial`. CI runs the JS tests
+  and a TypeScript compile check on both versions. The package no longer lists
+  `@ai-sdk/provider` as a peer, because nothing in it imports that package.
+
+- **`estimated_facility_energy_wh`** on every event, in Python and JS: the IT
+  energy in `estimated_energy_wh` times the PUE, so cooling and power losses are
+  included. It is null when either is unknown.
+
+### Release process
+
+- **PyPI releases use Trusted Publishing.** The release job authenticates to PyPI
+  through GitHub's OIDC token instead of a stored API token, and each upload
+  carries signed attestations of where it was built, as npm releases already do.
+
+### Documentation
+
+- The Quickstart installs `vetch[openai]`, which its example needs, and says to
+  set `OPENAI_API_KEY`. A test now checks that the install line matches the
+  example.
+- The sample `vetch audit` output in the Quickstart and the audit guide was made
+  up. It is now real output.
+- The privacy wording said Vetch "never reads" prompts or completions. It now
+  says what happens: Vetch never stores or sends prompt or response text, and
+  counts the characters of each response to estimate usage and spot empty
+  answers.
+- How Vetch changes the process (SDK methods, an import hook, thread pools), how
+  `uninstrument()` undoes it, how to carry a session into a thread you start
+  yourself, and that the stall action does not yet stop Ollama calls.
+- What each energy and carbon figure covers, and that `embodied_carbon_g` is
+  experimental and in no total.
+- The JS package README replaces stale version notes with a Python and JS
+  comparison.
+
 ## [0.13.0] - 2026-12-05
 
 ### Removed
@@ -162,14 +289,15 @@ only tested mocked clients.
 
 ### Changed: energy figures
 
-- Claude 3.5 Sonnet, Claude 3.5 Haiku and Llama 3 70B now use the measurements in
-  Jegham et al. v6 (Tier 1). The registry had them 6 to 28 times lower, outside its
-  own uncertainty band. Claude 3.7 Sonnet is updated to v6.
-- Every estimated (Tier 3) Claude row now takes the measured values of its nearest
-  measured sibling, so Claude energy figures rise several-fold. The Haiku proxies
-  follow 3.5 Haiku, which the paper measured above 3.5 Sonnet.
+- Claude 3.5 Sonnet, Claude 3.5 Haiku and Llama 3 70B now use the benchmark-derived
+  figures in Jegham et al. v6 (Tier 1). The registry had them 6 to 28 times lower,
+  outside its own uncertainty band. Claude 3.7 Sonnet is updated to v6.
+- Every estimated (Tier 3) Claude row now takes the benchmark-derived values of its
+  nearest sibling with a Jegham figure, so Claude energy figures rise several-fold.
+  The Haiku proxies follow 3.5 Haiku, which the paper puts above 3.5 Sonnet.
 - `vetch compare` shows each row's tier, and neither it nor the MCP
-  `vetch_compare` names a greenest model across measured and estimated figures.
+  `vetch_compare` names a greenest model across benchmark-derived and estimated
+  figures.
   Small costs show their digits (`$0.00027`, not `$0.00`).
 - registry/PROVENANCE.md said Jegham's figures exclude datacenter overhead. They
   include it; the registry has always divided it out.

@@ -89,6 +89,8 @@ class SessionStats:
     total_cost_usd: float = 0.0
     # Calls whose model has no known price: total_cost_usd leaves them out.
     unpriced_calls: int = 0
+    # Calls with no carbon figure: total_carbon_g leaves them out.
+    carbon_unknown_calls: int = 0
     total_effective_input_usd: float = 0.0
     total_billable_input_tokens: int = 0
 
@@ -142,7 +144,7 @@ class SessionStats:
 
     # Rolling window for stall detection (bounded, memory-safe).
     # Each entry stores (output_tokens, input_tokens, cost_usd) so we
-    # can compute per-call wasted cost and detect input similarity.
+    # can compute per-call wasted cost and detect repeated input lengths.
     recent_calls: deque[_RecentCall] = field(
         default_factory=lambda: deque(maxlen=_RECENT_WINDOW)
     )
@@ -184,6 +186,7 @@ class SessionStats:
     def _update_locked(self, event: Mapping[str, Any]) -> None:
         from vetch.schema import (
             event_confidence_class,
+            is_carbon_unknown,
             is_unpriced,
             meets_event_min_confidence,
         )
@@ -241,6 +244,8 @@ class SessionStats:
         self.total_cost_usd += call_cost
         if is_unpriced(event):
             self.unpriced_calls += 1
+        if is_carbon_unknown(event):
+            self.carbon_unknown_calls += 1
 
         # Confidence roll-up: floor of registry model_match and calibration_match
         # (see schema.event_confidence_class) so a reused/proxy calibration cannot
@@ -618,15 +623,16 @@ class SessionStats:
             if c.generated_tokens <= stall_low_output_threshold
         )
 
-        # Input similarity: fraction of recent calls sharing the most
-        # common input token count (suggests stuck on the same prompt).
+        # Repeated input length: the fraction of recent calls sharing the most
+        # common input token count. It is a sign of a repeated request shape,
+        # not a measure of similar content: Vetch never compares prompts.
         in_tokens = [c.input_tokens for c in recent if c.input_tokens > 0]
         input_counts: dict[int, int] = defaultdict(int)
         for tokens in in_tokens:
             input_counts[tokens] += 1
 
         max_same_input = max(input_counts.values()) if input_counts else 0
-        input_similarity = max_same_input / window_size if window_size else 0.0
+        repeated_input_length = max_same_input / window_size if window_size else 0.0
 
         if len(in_tokens) >= 2:
             transitions = zip(in_tokens, in_tokens[1:], strict=False)
@@ -689,6 +695,7 @@ class SessionStats:
             "total_output_tokens": self.total_output_tokens,
             "total_reasoning_tokens": self.total_reasoning_tokens,
             "unpriced_calls": self.unpriced_calls,
+            "carbon_unknown_calls": self.carbon_unknown_calls,
             "total_water_ml": self.total_water_ml,
             "water_attributed_calls": self.water_attributed_calls,
             "water_unattributed_calls": self.water_unattributed_calls,
@@ -709,7 +716,9 @@ class SessionStats:
             "recent_low_output_fraction": recent_low_fraction,
             "recent_window_size": window_size,
             "recent_stalled_cost_usd": round(stalled_cost, 4),
-            "recent_input_similarity": round(input_similarity, 4),
+            "recent_repeated_input_length": round(repeated_input_length, 4),
+            # Deprecated in 0.13.1: the same value under its old name.
+            "recent_input_similarity": round(repeated_input_length, 4),
             "recent_input_growth_ratio": round(input_growth_ratio, 4),
             "recent_input_increase_fraction": round(input_increase_fraction, 4),
             "recent_input_growth_tokens": round(input_growth_tokens, 2),

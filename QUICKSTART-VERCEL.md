@@ -1,15 +1,10 @@
 # Vetch + Vercel AI SDK - Quickstart
 
-Observe Vercel AI SDK 6.x calls with **Vetch schema v2** events: token usage, energy/carbon/cost estimates, cache savings, and workflow advisories - **without** storing prompts or completions.
+Observe Vercel AI SDK 6 and 7 calls with **Vetch schema v2** events: token usage, energy/carbon/cost estimates, cache savings, and workflow advisories - **without** storing prompts or completions.
 
-**Requirements:** Node 20+ (22+ recommended), `ai` ^6.x, `@ai-sdk/provider` ^3.x.
+**Requirements:** Node 20+ (22+ recommended), `ai` 6 or 7.
 
-**Version note:** npm `@prismatic-labs/vetch-ai-sdk` tracks the JS package version
-(currently **0.10.5**). Python Vetch may be ahead (e.g. **0.11.x** CUDA Tier-0
-store, `calibration_match`, multimodal `energy_completeness`, confidence floors).
-The JS package keeps **registry parity** with Python for cloud estimates; those
-Python-only calibration/confidence surfaces are not in this middleware yet.
-What it does and does not do: [Current Limits](packages/vetch-ai-sdk/README.md#current-limits) in the package README.
+What it does and does not do compared with Python Vetch: [Current Limits](packages/vetch-ai-sdk/README.md#current-limits) in the package README.
 
 ---
 
@@ -21,7 +16,7 @@ What it does and does not do: [Current Limits](packages/vetch-ai-sdk/README.md#c
 npm install @prismatic-labs/vetch-ai-sdk ai @ai-sdk/openai
 ```
 
-Peer versions: `ai` ^6.x, `@ai-sdk/provider` ^3.x (see package README).
+Peer version: `ai` ^6 or ^7. CI tests both.
 
 **Monorepo / pre-publish:**
 

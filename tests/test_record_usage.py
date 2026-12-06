@@ -99,13 +99,14 @@ class TestProviderHintSelfHosted:
         assert ev["estimated_energy_wh"] and ev["estimated_energy_wh"] > 0
 
     def test_without_hint_gemma_infers_google_but_not_cloud_billed(self, _emitter):
-        # gemma-4-31b-it is a first-class self-hosted row ($0 price),
-        # so even without the hint the name infers google but is NOT billed at
-        # cloud rates (the registry fix). provider_hint still adds the explicit
-        # self-hosted billing tier (see test_self_hosted_zeroes_cost_keeps_energy).
+        # gemma-4-31b-it has open weights and no provider list price, so without
+        # the hint its cost is unknown: not Google's cloud rates, and not a $0
+        # that would claim the call was free. provider_hint="self-hosted" gives
+        # the explicit $0 (see test_self_hosted_zeroes_cost_keeps_energy).
         ev = vetch.record_usage("gemma-4-31b-it", 1000, 200, region="us-east-1")
         assert ev["provider"] == "google"
-        assert ev["estimated_cost_usd"] == 0.0
+        assert ev["estimated_cost_usd"] is None
+        assert any("open weights" in w for w in ev["vetch_warnings"])
 
     def test_openai_compatible_leaves_cost_unknown(self, _emitter):
         ev = vetch.record_usage(

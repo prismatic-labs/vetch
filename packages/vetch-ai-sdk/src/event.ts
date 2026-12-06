@@ -89,6 +89,7 @@ export async function createVetchEvent(args: EventArgs): Promise<VetchEvent> {
     accumulated_chars: args.operation === "stream" ? visibleOutputChars : null,
 
     estimated_energy_wh: null,
+    estimated_facility_energy_wh: null,
     estimated_carbon_g: null,
     estimated_water_l: null,
     estimated_cost_usd: null,
@@ -128,7 +129,7 @@ export async function createVetchEvent(args: EventArgs): Promise<VetchEvent> {
     is_stream: args.operation === "stream",
     is_batch: false,
     is_embedding: false,
-    complete: resolveComplete(args),
+    complete: resolveComplete(args, finishReason),
     latency_ms: Math.max(0, Date.now() - args.startTimeMs),
     visible_output_chars: visibleOutputChars,
     finish_reason: finishReason ?? null,
@@ -141,7 +142,7 @@ export async function createVetchEvent(args: EventArgs): Promise<VetchEvent> {
 
     tracking_disabled: false,
     tracking_degraded: false,
-    vetch_warnings: buildVetchWarnings(args),
+    vetch_warnings: buildVetchWarnings(args, finishReason),
     usage_estimated: false,
     usage_estimation_method: null,
 
@@ -267,8 +268,11 @@ export function observeStreamPart(part: unknown, observation: VetchStreamObserva
   }
 }
 
-function resolveComplete(args: EventArgs): boolean {
-  if (args.operation === "error") {
+// AI SDK 7: "provider stream ended without a completion signal; output may be incomplete".
+const INTERRUPTED = "interrupted";
+
+function resolveComplete(args: EventArgs, finishReason: string | undefined): boolean {
+  if (args.operation === "error" || finishReason === INTERRUPTED) {
     return false;
   }
   if (args.operation === "stream") {
@@ -281,8 +285,11 @@ function resolveComplete(args: EventArgs): boolean {
   return true;
 }
 
-function buildVetchWarnings(args: EventArgs): string[] {
+function buildVetchWarnings(args: EventArgs, finishReason: string | undefined): string[] {
   const warnings: string[] = [];
+  if (finishReason === INTERRUPTED) {
+    warnings.push("output_interrupted_partial");
+  }
   if (args.operation !== "stream") {
     return warnings;
   }

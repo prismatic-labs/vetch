@@ -189,9 +189,15 @@ class FileCache:
                 entry = data.get(region)
                 if entry is None:
                     return None
+                from vetch.sensing.grid import usable_intensity
+
+                value = usable_intensity(entry["intensity_gco2e_kwh"])
+                if value is None:
+                    logger.debug(f"Cached intensity for {region} is not a usable number")
+                    return None
 
                 return CachedIntensity(
-                    intensity_gco2e_kwh=entry["intensity_gco2e_kwh"],
+                    intensity_gco2e_kwh=value,
                     timestamp=entry["timestamp"],
                     signal_quality=entry["signal_quality"],
                 )

@@ -102,14 +102,14 @@ def vetch_estimate(
     priced = billing_tier != "none"
 
     # Training context
-    training_context = contextualize_footprint(carbon_g)
+    training_context = contextualize_footprint(carbon_g) if carbon_g is not None else []
 
     return {
         "model": model,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "energy_wh": round(energy_wh, 6),
-        "carbon_g": round(carbon_g, 6),
+        "carbon_g": None if carbon_g is None else round(carbon_g, 6),
         "water_l": None if water_l is None else round(water_l, 8),
         "water_ml": None if water_ml is None else round(water_ml, 4),
         "water_tier": water.tier,
@@ -210,21 +210,11 @@ def vetch_compare(
 
         priced = [r for r in valid if r.get("cost_usd") is not None]
         cheapest = min(priced, key=lambda r: r["cost_usd"]) if priced else None
-        # A measured figure and an order-of-magnitude guess cannot be ranked
-        # against each other: the guess would win whenever it guessed low.
-        guessed = {r.get("energy_tier", 3) >= 3 for r in valid}
-        greenest = (
-            min(valid, key=lambda r: r.get("carbon_g", float("inf")))
-            if len(guessed) == 1
-            else None
-        )
-        if greenest is None:
+        greenest, abstain_reason = _greenest(valid)
+        if abstain_reason is not None:
             comparison_warning = (
                 (comparison_warning + " ") if comparison_warning else ""
-            ) + (
-                "Energy figures mix measurements (tier 0-2) with estimates (tier 3), "
-                "so no model is marked greenest."
-            )
+            ) + abstain_reason
 
         for r in valid:
             r["is_cheapest"] = cheapest is not None and r["model"] == cheapest["model"]
@@ -244,6 +234,44 @@ def vetch_compare(
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
     }
+
+
+def _greenest(rows: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
+    """The lowest-carbon row, or None and the reason the evidence can't name one.
+
+    A model is named greenest only when every row's energy comes from local
+    measurement or published benchmarks (tiers 0-2), every row has a carbon
+    figure, and the lowest figure is not shared. An order-of-magnitude estimate
+    (tier 3) would win whenever it happened to guess low, and two estimates
+    anchored on the same measured sibling say nothing about each other.
+    """
+    if len(rows) < 2:
+        return None, None
+    estimated = sorted(
+        str(r["model"])
+        for r in rows
+        if r.get("energy_tier") is None or int(r["energy_tier"]) >= 3
+    )
+    if estimated:
+        return None, (
+            "Not enough evidence to name a greenest model: "
+            f"{', '.join(estimated)} only "
+            f"{'has' if len(estimated) == 1 else 'have'} order-of-magnitude energy "
+            "estimates (tier 3)."
+        )
+    if any(r.get("carbon_g") is None for r in rows):
+        return None, (
+            "Not enough evidence to name a greenest model: "
+            "some models have no carbon figure."
+        )
+    lowest = min(float(r["carbon_g"]) for r in rows)
+    tied = [r for r in rows if float(r["carbon_g"]) == lowest]
+    if len(tied) > 1:
+        return None, (
+            "Not enough evidence to name a greenest model: "
+            f"{', '.join(sorted(str(r['model']) for r in tied))} have the same figure."
+        )
+    return tied[0], None
 
 
 # This server runs in its own process, so it cannot see the application's calls
@@ -295,6 +323,7 @@ def vetch_session_stats() -> dict[str, Any]:
         **summary,
         "total_energy_wh": stats.total_energy_wh,
         "total_carbon_g": stats.total_carbon_g,
+        "carbon_unknown_calls": stats.carbon_unknown_calls,
         "total_water_ml": summary.get("total_water_ml"),
         "water_attributed_calls": summary.get("water_attributed_calls"),
         "water_unattributed_calls": summary.get("water_unattributed_calls"),
@@ -415,6 +444,9 @@ def vetch_check_budget() -> dict[str, Any]:
             "carbon_g": usage.total_carbon_g,
         }
         detail["unpriced_calls"] = usage.unpriced_requests
+        detail["carbon_unknown_calls"] = usage.carbon_unknown_requests
+        if usage.lost_events:
+            detail["unsaved_calls"] = sum(usage.lost_events.values())
         detail["measured_since"] = start.isoformat()
         for metric, accumulated in spent.items():
             limit = detail.get(metric)

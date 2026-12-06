@@ -189,8 +189,66 @@ Terra) and 6.2 (Astra, Sol) from developers.openai.com/api/docs/pricing; Gemini 
 3.5 Flash-Lite, 3.8 Flash and 4 (Argon, Carbon, Neon, Hydrogen) from
 ai.google.dev/gemini-api/docs/pricing. `gemini-2.5-flash` was corrected to $0.30/$2.50 from
 cloud.google.com/vertex-ai/generative-ai/pricing, because the Gemini API page no longer lists it.
-Gemini 3.6 and 3.8 Flash carry the rate that applies from 2027-01-01: the registry has no dated
-prices, and until then Google charges half. Energy for all of them is a Tier-3 proxy.
+Gemini 3.6 and 3.8 Flash carried the rate that applies from 2027-01-01, because the registry had
+no dated prices; 0.13.1 adds the introductory rate as a dated period (below). Energy for all of
+them is a Tier-3 proxy.
+
+**Every price dated and sourced (0.13.1, checked 2026-12-06).** Each priced row now says
+when its price was checked (`as_of`) or since when the provider no longer lists it
+(`unlisted_since`, the last published price kept, with a warning on each call), and
+which page it comes from (`source`). Gemini rows also carry `billing_route`
+(`gemini-developer-api` for every current row), so a Vertex AI call priced from one gets
+a warning. `scripts/check_registry_freshness.py` fails a row without a date or a source. Open-weight rows have
+no list price at all (`cost_scope: model_license_only`): their cost is blank unless the
+call is self-hosted, where it is 0, because a host such as Bedrock does charge for them.
+- OpenAI, from https://developers.openai.com/api/docs/pricing: gpt-4o, gpt-4o-mini,
+  gpt-4.1, gpt-4.1-mini, gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, gpt-5.1, gpt-5.2,
+  gpt-5.2-pro, gpt-5.4, gpt-5.4-mini, gpt-5.4-nano, gpt-5.4-pro, o3 and o3-pro match
+  the standard rates. gpt-5.4 and gpt-5.4-pro gained their long-context tier: above
+  272K input tokens, 2x input and 1.5x output ("Long context: >272K input tokens").
+  gpt-4, gpt-4-turbo, gpt-4.1-nano, gpt-3.5-turbo, o1, o1-pro, o3-mini and o4-mini are
+  not on the page and were shut down on 2026-10-23 according to
+  https://developers.openai.com/api/docs/deprecations; gpt-4.5 and o1-mini are not on
+  either page's readable text.
+- OpenAI, same page, the twelve rows dated earlier (gpt-5.5, gpt-5.5-pro, gpt-5.6 Sol,
+  Terra and Luna, gpt-6 Astra, Sol and Luna, gpt-6.1 Sol and Terra, gpt-6.2 Astra and
+  Sol): input, cached input, output and the >272K long-context rates (2x input, 1.5x
+  output) all match.
+- Anthropic, from https://platform.claude.com/docs/en/about-claude/pricing: Claude
+  Haiku 4.5 ($1/$5, cache hit $0.10, 5-minute write $1.25) and Sonnet 4 ($3/$15, marked
+  retired except on Google Cloud) match. Claude 3, 3.5 and 3.7 are not on the page.
+  The nineteen rows dated earlier (Sonnet 4.5 to 5.5, Opus 4 to 5.5, Haiku 5.5, Fable
+  5 to 5.2, Mythos 5 to 5.2) match on input, cache hit and output, including Haiku
+  5.5's higher prices above 100,000 prompt tokens (5x). Sonnet 4.5 is marked retired
+  except on Amazon Bedrock, Opus 4 except on Google Cloud, and Opus 4.1 except on
+  Google Cloud and Bedrock; their rows say so.
+- Google, from https://aistudio.google.com/docs/pricing (Paid tier, Standard): Gemini 3
+  Flash (listed as gemini-3-flash-preview), 2.5 Flash-Lite, 3.5 Flash-Lite, 3.1
+  Flash-Lite, 3.1 Pro (listed as gemini-3.1-pro-preview, with 2x input and 1.5x output
+  above 200K prompt tokens) and Gemini 4 Argon, Carbon, Neon and Hydrogen match. Gemini
+  1.5 Pro and Flash, 2.0 Flash and 2.5 Pro (2026-12-05), and 2.5 Flash and 3.5 Flash
+  (2026-12-06), are not on the page. Vertex AI prices were not checked.
+- DeepSeek, from https://api-docs.deepseek.com/quick_start/pricing: the API now offers
+  deepseek-flash and deepseek-v4-pro, with peak and off-peak prices; R1 and V3 are not
+  listed. Rows for the new models are not added yet.
+
+**Dated prices (0.13.1).** A pricing row may list `price_periods`, each with an
+`effective_from` (inclusive) and an `effective_until` (exclusive) ISO date, either of which
+may be open, plus the price fields it overrides (`usd_per_1k_input`, `usd_per_1k_output`,
+`cache_read_discount`) and its own `as_of`. A call takes the first period that contains its
+UTC date; outside every period the row's own price applies. `as_of` is when a price was
+checked against the provider's page, which is a different thing from when it applies.
+`source` names the page and `billing_route` the way of buying the model the price is for:
+the Gemini Developer API and Vertex AI are priced separately, and a Vertex call priced from a
+`gemini-developer-api` row carries a warning. `scripts/check_registry_freshness.py` checks the
+periods' dates, bounds, prices and overlaps.
+
+- Gemini 3.6 and 3.8 Flash (verified 2026-12-05 at https://aistudio.google.com/docs/pricing,
+  where ai.google.dev/gemini-api/docs/pricing now redirects): paid tier "$0.75 through December
+  31, 2026. $1.50 starting January 1, 2027" input and "$3.75 through December 31, 2026. $7.50
+  starting January 1, 2027" output; context caching is a tenth of input in both periods.
+  Gemini 3.7 Flash is not on the page. The Vertex AI pricing page could not be read, so Vertex
+  prices for these models are not checked.
 
 ## Model capability map (`model_capabilities.json`)
 

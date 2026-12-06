@@ -66,9 +66,16 @@ Closed hosted-API models have no public power telemetry, so they stay inferred b
 
 Water is sourced where a publisher reports WUE, and null where they do not. Google, AWS, and Azure disclose fleet or regional figures; OpenAI and Anthropic do not. Publisher definitions also differ (on-site withdrawal vs consumption vs cooling/humidification water), so even sourced values are not comparable across providers. Vetch keys separate totals by both `water_boundary` and `water_accounting_kind`, and does not retain or rank a mixed scalar total. Open-weight model names are not treated as evidence of a hosting provider. Region is what makes a regional WUE available at all. Do not use Vetch water figures for any external claim.
 
+## What each figure covers
+
+- `estimated_energy_wh` is the call's energy at the IT equipment (accelerators and servers), before the datacentre's overhead.
+- `estimated_facility_energy_wh` multiplies it by the provider's PUE (power usage effectiveness), adding cooling and power losses: the call's share of the facility's electricity. `pue_tier` and `pue_source` say whether the PUE was published by the operator, applied through a hosting assumption, or a default. A published PUE is a fleet or site average, not a measurement of the hardware behind one call.
+- `estimated_carbon_g` is facility energy times the grid intensity for the region you configured. It is a location-based estimate from an average emission factor (an annual average, or the live value with Electricity Maps), not a marginal one, and it does not reflect a provider's renewable energy contracts. OpenAI and Anthropic do not say where a call ran, so for them the region is your assumption (see [region-config.md](region-config.md)). An unusable grid reading leaves carbon unknown rather than zero.
+- `embodied_carbon_g` (hardware manufacturing) is experimental. It spreads an assumed factor over tokens, without data on the provider's fleet, utilisation or hardware lifetime. It is kept separate, and no carbon total includes it.
+
 ## Per-model provenance
 
-The bundled registry covers 60 models directly, with curated aliases resolving 170+ dated and versioned names to them. For the exact tier and source behind any single model:
+The bundled registry lists each model it covers, with curated aliases resolving dated and versioned names to them. For the list, and the exact tier and source behind any single model:
 
 ```bash
 vetch methodology

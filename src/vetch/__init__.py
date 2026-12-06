@@ -58,7 +58,7 @@ try:
     from importlib.metadata import version as _pkg_version
     __version__ = _pkg_version("vetch")
 except _PNFError:
-    __version__ = "0.13.0"  # fallback when running from source; keep in sync with pyproject.toml
+    __version__ = "0.13.1"  # fallback when running from source; keep in sync with pyproject.toml
 __all__ = [
     "wrap",
     "awrap",
@@ -74,6 +74,7 @@ __all__ = [
     "set_tag_allowlist",
     "set_redacted_tags",
     "configure_storage",
+    "flush_storage",
     "query_usage",
     "__version__",
     "get_session_stats",
@@ -466,10 +467,17 @@ def uninstrument() -> bool:
         - Safe to call multiple times (idempotent)
         - Clears all per-client/model patches
         - Resets module instrumentation state
+        - Also removes the hooks a ``wrap()`` block installs, which stay in
+          place after the block ends (passive outside a Vetch scope)
     """
     global _instrumented
 
     if not _instrumented:
+        # wrap() installs the same method hooks, import hook and thread-pool
+        # wrapper without instrument(); take those off too.
+        from vetch._instrumentation import deactivate
+
+        deactivate()
         return True
 
     uninstrumented_all = True
@@ -848,6 +856,10 @@ def __getattr__(name: str) -> object:
         from vetch.storage import query_usage
 
         return query_usage
+    if name == "flush_storage":
+        from vetch.storage import flush_storage
+
+        return flush_storage
     # v0.1.5: Budget alerts
     if name == "set_budget":
         from vetch.budget import set_budget

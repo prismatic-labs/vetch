@@ -201,8 +201,9 @@ def estimate(args: argparse.Namespace) -> None:
     print(f"Energy:  ~{energy_wh:.2f} Wh ({uncertainty_label})  [Tier {tier}]")
     intensity = grid.intensity_gco2e_kwh
     pue_label = f"PUE {pue:.2f}" if pue_tier == 1 else f"PUE ~{pue:.2f}"
+    carbon_text = "unknown" if carbon_g is None else f"~{carbon_g:.2f}g"
     carbon_line = (
-        f"Carbon:  ~{carbon_g:.2f}g       "
+        f"Carbon:  {carbon_text:<14}"
         f"[{intensity:.0f} gCO2e/kWh, {pue_label}, {grid.signal_quality}]"
     )
     print(carbon_line)
@@ -258,7 +259,8 @@ def compare(args: argparse.Namespace) -> None:
         indicator = "" if r["known"] else "*"
         name = r['model'] + indicator
         cost = "unknown" if r["cost"] is None else _format_usd(r["cost"])
-        print(f"{name:<20} ~{r['energy']:<14.2f} {r['tier']:<6} {cost:<12} ~{r['carbon']:<9.1f}")
+        carbon = "unknown" if r["carbon"] is None else f"~{r['carbon']:.1f}"
+        print(f"{name:<20} ~{r['energy']:<14.2f} {r['tier']:<6} {cost:<12} {carbon:<10}")
 
     region_name = args.region or 'global'
     intensity = grid.intensity_gco2e_kwh
@@ -1057,6 +1059,17 @@ def report(args: argparse.Namespace) -> None:
         print(
             f"                 (excludes {summary.unpriced_requests:,} requests to models "
             "with no known price)"
+        )
+    if summary.carbon_unknown_requests:
+        print(
+            f"  Carbon excludes {summary.carbon_unknown_requests:,} requests with no "
+            "carbon figure."
+        )
+    lost = sum(summary.lost_events.values())
+    if lost:
+        print(
+            f"  Not saved:     at least {lost:,} calls in this period "
+            "(no total includes them)"
         )
     print()
 

@@ -18,9 +18,9 @@ vetch.set_stall_action("kill")  # or "warn", or "reroute"
 
 with vetch.Session():
     run_agent()  # your existing agent loop
-    # If it stalls (short outputs with high input similarity, the signature of
-    # a stuck loop), the next LLM call raises vetch.StallDetected before more
-    # money is wasted.
+    # If it stalls (short outputs, most calls sending the same input length: the
+    # signature of a stuck loop), the next LLM call raises vetch.StallDetected
+    # before more money is wasted.
 ```
 
 - **[Live demo: kill a runaway agent](examples/circuit_breaker_demo_web.py)** — browser dashboard (mock mode needs no API key); CLI twin: [`circuit_breaker_demo.py`](examples/circuit_breaker_demo.py)
@@ -37,7 +37,7 @@ with vetch.Session():
 - **Framework integrations:** LangChain and LlamaIndex callback handlers; first-party [Vercel AI SDK middleware](packages/vetch-ai-sdk/) (JS/TS).
 - **Control:** circuit breakers (stall detection → warn/kill/reroute) and warn-only budgets on cost/energy/carbon.
 - **Export & tooling:** OpenTelemetry / OTLP export (GenAI semantic conventions), an MCP server for agents, a CLI (`vetch estimate|compare|audit|calibrate`), and local GPU calibration.
-- **Metadata-only:** never reads prompt or completion text. It touches only the model, token counts, timing, and finish reason.
+- **Metadata-only:** never stores or sends prompt or response text. It reads the model, token counts, timing and finish reason, and counts the characters of each response to estimate usage and spot empty answers.
 
 ## The problem
 
@@ -215,7 +215,7 @@ Vetch treats energy and carbon as first-class outputs alongside cost. Figures sh
 | 2 | **Validated** | ±50–100% | Crowdsourced aggregates |
 | 3 | **Estimated** | Order of magnitude | Parameter-based calculation, or a proxy/family match |
 
-The bundled registry covers 60 models, with aliases resolving many more dated and versioned names. Run `vetch methodology` for the current per-model tier and provenance. Use these estimates as internal inputs for FinOps, engineering, and sustainability planning. They are not carbon certification, regulatory disclosure, or water accounting. For methodology, citations, and Tier 1 coverage, see [docs/energy-methodology.md](docs/energy-methodology.md).
+The bundled registry lists each model it covers, with aliases resolving many more dated and versioned names. Run `vetch methodology` for the current per-model tier and provenance. Use these estimates as internal inputs for FinOps, engineering, and sustainability planning. They are not carbon certification, regulatory disclosure, or water accounting. For methodology, citations, and Tier 1 coverage, see [docs/energy-methodology.md](docs/energy-methodology.md).
 
 ### Model coverage and resolution
 
@@ -360,6 +360,7 @@ OpenAI-compatible endpoints work automatically with `vetch.instrument()` and are
 | `VETCH_SELF_HOSTED` | Force the self-hosted provider label when the host can't be auto-classified |
 | `ELECTRICITY_MAPS_API_KEY` | API key for live grid carbon intensity data |
 | `VETCH_CACHE_MODE` | Set to `memory-only` for serverless/Lambda environments |
+| `VETCH_CI_SUMMARY` | Set to `1` to print a summary of the process's calls (count, energy, carbon, cost) to stdout when it exits. Experimental. Off by default, in CI too |
 
 ## Design guarantees
 

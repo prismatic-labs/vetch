@@ -485,22 +485,20 @@ class TestChaosEdgeCases:
         energy, tier, uncertainty_pct, source, basis, known = calculate_energy(-100, -50, "gpt-4o")
         assert energy == 0.0  # Clamped to zero
 
-    def test_nan_in_grid_intensity_returns_zero(self) -> None:
-        """NaN grid intensity returns zero carbon (defensive)."""
+    def test_nan_in_grid_intensity_gives_unknown_carbon(self) -> None:
+        """A NaN grid intensity is no evidence of clean power: carbon is unknown."""
         from vetch.calculation import calculate_carbon
 
-        # NaN should be handled defensively
         carbon, pue, pue_tier, pue_source = calculate_carbon(0.1, float("nan"))
-        assert carbon == 0.0  # Returns 0 instead of NaN
+        assert carbon is None
+        assert pue > 0  # the PUE lookup still reports what it found
 
-    def test_inf_in_grid_intensity_capped(self) -> None:
-        """Infinity in grid intensity is capped."""
+    def test_inf_in_grid_intensity_gives_unknown_carbon(self) -> None:
+        """Infinity is a broken signal, not a very dirty grid."""
         from vetch.calculation import calculate_carbon
 
-        # Inf should be capped
-        carbon, pue, pue_tier, pue_source = calculate_carbon(0.1, float("inf"))
-        assert carbon > 0  # Returns a real value
-        assert carbon < float("inf")  # Not infinity
+        assert calculate_carbon(0.1, float("inf"))[0] is None
+        assert calculate_carbon(0.1, float("-inf"))[0] is None
 
     def test_inf_in_energy(self) -> None:
         """Infinity in energy produces infinity in carbon."""

@@ -12,6 +12,7 @@ These tests verify:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -187,6 +188,25 @@ class TestCostCalculation:
         assert tier == "none"
 
 
+def tiktoken_vocabulary_loads() -> bool:
+    """True when tiktoken is installed and its vocabulary is cached.
+
+    tiktoken downloads the vocabulary on first use, and the tests run offline,
+    so an installed tiktoken can still fall back to character counts. CI fetches
+    the vocabularies first and sets VETCH_TEST_REQUIRE_TIKTOKEN=1, so a missing
+    vocabulary there fails the tests instead of quietly testing the fallback.
+    """
+    try:
+        import tiktoken
+
+        tiktoken.get_encoding("cl100k_base")
+    except Exception:
+        if os.environ.get("VETCH_TEST_REQUIRE_TIKTOKEN") == "1":
+            raise
+        return False
+    return True
+
+
 class TestTokenEstimation:
     """Tests for heuristic token estimation."""
 
@@ -200,31 +220,16 @@ class TestTokenEstimation:
         """CJK text uses ~1.5 chars/token ratio or tiktoken."""
         text = "你好世界，很高兴见到你。"  # 12 chars (including punctuation)
 
-        # Check if tiktoken is available
-        try:
-            import tiktoken  # noqa: F401
-
-            # tiktoken returns 15 tokens for this specific string
-            expected = 15
-        except ImportError:
-            # Heuristic: 12 / 1.5 = 8 tokens
-            expected = 8
-
+        # tiktoken returns 15 tokens for this string; the heuristic 12 / 1.5 = 8.
+        expected = 15 if tiktoken_vocabulary_loads() else 8
         assert estimate_tokens(text) == expected
 
     def test_estimate_tokens_code(self) -> None:
         """Code text uses ~3 chars/token ratio or tiktoken."""
         text = "def hello():\n    print('world')"  # High punctuation
 
-        try:
-            import tiktoken  # noqa: F401
-
-            # tiktoken returns 8 tokens for this specific string
-            expected = 8
-        except ImportError:
-            # Heuristic: 32 chars // 3 = 10 tokens
-            expected = 10
-
+        # tiktoken returns 8 tokens for this string; the heuristic 32 // 3 = 10.
+        expected = 8 if tiktoken_vocabulary_loads() else 10
         assert estimate_tokens(text) == expected
 
     def test_estimate_tokens_empty(self) -> None:
@@ -247,16 +252,12 @@ class TestTokenEstimationWithTiktoken:
         assert isinstance(available, bool)
 
     def test_tiktoken_usage_if_installed(self) -> None:
-        """If tiktoken is available, estimate_tokens should use it."""
-        try:
-            import tiktoken  # noqa: F401
-
-            text = "Hello world"
-            # tiktoken for "Hello world" gives exactly 2 tokens
-            assert estimate_tokens(text) == 2
-        except ImportError:
-            # Skip if not installed in this environment
-            pytest.skip("tiktoken not installed")
+        """If tiktoken can load its vocabulary, estimate_tokens should use it."""
+        if not tiktoken_vocabulary_loads():
+            pytest.skip("tiktoken or its vocabulary is not available offline")
+        # "Hello world" is 2 tokens for tiktoken, and 11 // 4 = 2 for the heuristic
+        # too, so check a string where the two differ.
+        assert estimate_tokens("def hello():\n    print('world')") == 8
 
 
 class TestWaterCalculation:

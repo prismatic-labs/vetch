@@ -124,7 +124,9 @@ def test_day_old_value_gives_way_to_the_average(api: Api, clock: Clock, lookup: 
     api.status = 500
     clock.offset = 25 * HOUR
     result = lookup()
-    assert (result.intensity_gco2e_kwh, result.signal_quality) == (340, "blind")
+    averages = json.loads((Path(grid.__file__).parent / "global_averages.json").read_text())
+    expected = averages["country_defaults"]["DE"]
+    assert (result.intensity_gco2e_kwh, result.signal_quality) == (expected, "blind")
 
 
 def test_hanging_api_costs_one_timeout_then_backs_off(
@@ -167,11 +169,25 @@ def test_every_region_with_an_average_has_a_zone() -> None:
 
 
 @pytest.mark.parametrize(
-    "region,expected",
-    [("DE", 340), ("eastus", 380), ("norwayeast", 20), ("US-CAL-CISO", 380), ("eu-west-2", 200)],
+    "region,table,key",
+    [
+        ("DE", "country_defaults", "DE"),
+        ("eastus", "country_defaults", "US"),
+        ("norwayeast", "country_defaults", "NO"),
+        ("US-CAL-CISO", "country_defaults", "US"),
+        ("eu-west-2", "regions", "eu-west-2"),
+    ],
 )
-def test_average_follows_the_country(region: str, expected: int) -> None:
-    assert grid._get_fallback_intensity(region) == expected
+def test_average_follows_the_country(region: str, table: str, key: str) -> None:
+    averages = json.loads((Path(grid.__file__).parent / "global_averages.json").read_text())
+    assert grid._get_fallback_intensity(region) == averages[table][key]
+
+
+def test_averages_say_where_each_value_comes_from() -> None:
+    averages = json.loads((Path(grid.__file__).parent / "global_averages.json").read_text())
+    named = {"global", *averages["regions"], *averages["country_defaults"]}
+    assert set(averages["_basis"]) == named, "every value has a source and a year"
+    assert "Ember" in averages["_source"] and "CC BY 4.0" in averages["_source"]
 
 
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset")
@@ -199,3 +215,75 @@ def test_timezone_guess_uses_standard_time(
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+# --- inside an LLM call, the lookup never waits ------------------------------------
+
+
+def _wait_for(condition: Any, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.01)
+
+
+def test_background_lookup_answers_at_once_and_refreshes_once(
+    api: Api, tmp_path: Path
+) -> None:
+    files = FileCache(tmp_path / "grid.json")
+    memory: MemoryCache[float] = MemoryCache(ttl_seconds=300)
+    api.hang = 1.0
+    started = time.perf_counter()
+    answers = [
+        get_carbon_intensity("DE", memory, files, api_key="k", background=True)
+        for _ in range(20)
+    ]
+    assert time.perf_counter() - started < 0.5, "no call waits for the API"
+    assert {a.signal_quality for a in answers} == {"blind"}
+    _wait_for(lambda: memory.get("DE")[0] is not None)
+    assert len(api.paths) == 1, "one lookup per region, however many calls"
+    live = get_carbon_intensity("DE", memory, files, api_key="k", background=True)
+    assert (live.signal_quality, live.intensity_gco2e_kwh) == ("live", 100)
+
+
+def test_background_lookup_keeps_the_last_value_while_refreshing(
+    api: Api, clock: Clock, tmp_path: Path
+) -> None:
+    files = FileCache(tmp_path / "grid.json")
+    memory: MemoryCache[float] = MemoryCache(ttl_seconds=300)
+    assert get_carbon_intensity("DE", memory, files, api_key="k").intensity_gco2e_kwh == 100
+    clock.offset = HOUR
+    api.value, api.hang = 300, 0.5
+    stale = get_carbon_intensity("DE", memory, files, api_key="k", background=True)
+    assert (stale.intensity_gco2e_kwh, stale.signal_quality) == (100, "blind")
+    _wait_for(lambda: memory.get("DE")[0] == 300)
+
+
+def test_a_failed_background_lookup_backs_off(api: Api, tmp_path: Path) -> None:
+    files = FileCache(tmp_path / "grid.json")
+    memory: MemoryCache[float] = MemoryCache(ttl_seconds=300)
+    api.status = 500
+    get_carbon_intensity("DE", memory, files, api_key="k", background=True)
+    _wait_for(lambda: "DE" not in grid._fetch_inflight)
+    tried = len(api.paths)
+    for _ in range(5):
+        get_carbon_intensity("DE", memory, files, api_key="k", background=True)
+    time.sleep(0.2)
+    assert len(api.paths) == tried, "no new lookup during the cooldown"
+
+
+def test_recording_a_call_never_waits_for_the_grid_api(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vetch
+
+    monkeypatch.setenv("ELECTRICITY_MAPS_API_KEY", "k")
+    api.hang = 2.0
+    started = time.perf_counter()
+    event = vetch.record_usage("gpt-4o", 100, 100, region="DE", emit=False)
+    assert time.perf_counter() - started < 1.0
+    assert event["signal_quality"] in ("blind", "delayed", "live", "unknown")
+    # Let the lookup finish here, so it cannot leave a cooldown in the next test.
+    _wait_for(lambda: not grid._fetch_inflight)
+    grid.reset_fetch_state()

@@ -29,8 +29,10 @@ Please include the following information:
 ## Security Design Principles
 
 ### Privacy First
-- Vetch NEVER reads prompt or completion content
-- Only metadata is captured: model name, token counts, region, latency
+- Vetch never stores or sends prompt or response content
+- Only metadata is captured: model name, token counts, region, latency, finish reason
+- Each response's characters are counted in memory (to estimate usage and spot
+  empty answers) and the text is then discarded
 - No user identifiers are tracked or hashed
 
 ### Fail-Open

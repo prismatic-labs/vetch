@@ -113,6 +113,27 @@ def build_models(energy: dict, pricing: dict) -> dict:
             "usd_out": price.get("usd_per_1k_output", 0.0),
         }
 
+        # Open weights have no provider list price: the page shows none, not $0.
+        if price.get("cost_scope") == "model_license_only":
+            obj["noprice"] = True
+
+        # Dated prices (e.g. an introductory rate) are chosen in the browser by
+        # today's date, so the page stays right without being rebuilt.
+        periods = []
+        for period in price.get("price_periods") or []:
+            item: dict = {}
+            for src, dst in (
+                ("effective_from", "from"),
+                ("effective_until", "until"),
+                ("usd_per_1k_input", "usd_in"),
+                ("usd_per_1k_output", "usd_out"),
+            ):
+                if src in period:
+                    item[dst] = period[src]
+            periods.append(item)
+        if periods:
+            obj["periods"] = periods
+
         tier_threshold = price.get("tier_threshold")
         if tier_threshold is not None:
             obj["tier_th"] = int(tier_threshold)
@@ -140,7 +161,7 @@ def build_models(energy: dict, pricing: dict) -> dict:
 
 
 def build_grid_regions(averages: dict) -> dict:
-    regions = {"global": {"label": "Global average", "gco2": averages.get("global", 436)}}
+    regions = {"global": {"label": "Global average", "gco2": averages.get("global", 459)}}
     for key, gco2 in averages.get("regions", {}).items():
         label = REGION_LABELS.get(key, key)
         regions[key] = {"label": label, "gco2": gco2}

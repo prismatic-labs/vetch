@@ -13,6 +13,8 @@ import logging
 import math
 import os
 import re
+from collections.abc import Mapping
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict, cast
 
@@ -1246,6 +1248,30 @@ def get_default_pue() -> float:
         return DEFAULT_PUE
 
 
+# A defensive ceiling on grid intensity, several times the global average in
+# sensing/global_averages.json (459 gCO2e/kWh). A larger reading is far more likely
+# a fault than a real grid, so carbon uses the ceiling and the event says so.
+MAX_GRID_INTENSITY_GCO2E_KWH = 2000.0
+
+
+def grid_intensity_problem(value: Any) -> Literal["invalid", "capped"] | None:
+    """Why a grid intensity can't be used as given, or None if it can.
+
+    ``"invalid"``: not a finite number of zero or more (NaN, infinity, negative,
+    not a number at all). Carbon is then unknown: a broken signal is no evidence
+    of clean electricity, or of dirty electricity.
+    ``"capped"``: finite but above :data:`MAX_GRID_INTENSITY_GCO2E_KWH`. Carbon
+    then uses the ceiling, and callers should flag the result.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "invalid"
+    if not math.isfinite(value) or value < 0:
+        return "invalid"
+    if value > MAX_GRID_INTENSITY_GCO2E_KWH:
+        return "capped"
+    return None
+
+
 def calculate_carbon(
     energy_wh: float,
     grid_intensity_gco2e_kwh: float,
@@ -1253,7 +1279,7 @@ def calculate_carbon(
     provider_hint: str | None = None,
     pue_override: float | None = None,
     pue: float | None = None,  # Backward compatibility alias for pue_override
-) -> tuple[float, float, int, str]:
+) -> tuple[float | None, float, int, str]:
     """Calculate carbon emissions in grams of CO2e with provider-specific PUE.
 
     Formula:
@@ -1269,11 +1295,12 @@ def calculate_carbon(
 
     Returns:
         Tuple of (carbon_g, pue, pue_tier, pue_source)
+        - carbon_g: None when the grid intensity is not a finite number of zero
+          or more (see :func:`grid_intensity_problem`). Above the ceiling it
+          uses :data:`MAX_GRID_INTENSITY_GCO2E_KWH`.
         - pue_tier: 1=operator-disclosed or user override, 2=sourced figure
           applied through a hosting assumption, 3=default fallback
     """
-    import math
-
     # Determine PUE with provider intelligence
     # Support legacy 'pue' parameter for backward compatibility
     effective_override = pue_override if pue_override is not None else pue
@@ -1285,13 +1312,12 @@ def calculate_carbon(
     else:
         pue_val, pue_tier, pue_source = get_provider_pue(model, provider_hint)
 
-    # Defensive handling of NaN and Inf
-    intensity = grid_intensity_gco2e_kwh
-    if math.isnan(intensity):
-        intensity = 0.0
-    # Cap extremely high intensity at a reasonable max (e.g. 2000 g/kWh)
-    if math.isinf(intensity) or intensity > 2000:
-        intensity = 2000.0
+    problem = grid_intensity_problem(grid_intensity_gco2e_kwh)
+    if problem == "invalid":
+        return None, pue_val, pue_tier, pue_source
+    intensity = (
+        MAX_GRID_INTENSITY_GCO2E_KWH if problem == "capped" else grid_intensity_gco2e_kwh
+    )
 
     carbon_g = (energy_wh * pue_val * intensity) / 1000
 
@@ -1777,6 +1803,42 @@ def price_mode_adjustment(
     return factor, labels, [], tool_fees
 
 
+# Price fields a dated period may override. Everything else (tiers, cache
+# premiums, price modes) belongs to the row.
+_PERIOD_PRICE_FIELDS = ("usd_per_1k_input", "usd_per_1k_output", "cache_read_discount")
+
+
+def effective_price(entry: Mapping[str, Any], at: datetime | None = None) -> dict[str, Any]:
+    """The pricing row as it applies on ``at`` (default: now), in UTC.
+
+    A row may list ``price_periods``, each with an ``effective_from`` (inclusive)
+    and an ``effective_until`` (exclusive) ISO date, either of which may be left
+    open. The first period that contains the date overrides the row's price
+    fields. Outside every period the row's own price applies. ``as_of`` on a row
+    or period is when its price was checked against the provider's page, which
+    is a different thing from when it applies.
+    """
+    periods = entry.get("price_periods")
+    if not isinstance(periods, list) or not periods:
+        return dict(entry)
+    moment = at or datetime.now(timezone.utc)
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    day = moment.date().isoformat()
+    for period in periods:
+        if not isinstance(period, Mapping):
+            continue
+        start = period.get("effective_from")
+        end = period.get("effective_until")
+        if (start is None or str(start) <= day) and (end is None or day < str(end)):
+            merged = dict(entry)
+            for key in _PERIOD_PRICE_FIELDS:
+                if key in period:
+                    merged[key] = period[key]
+            return merged
+    return dict(entry)
+
+
 def cached_price_known(model: str) -> bool:
     """True if the registry has this model's price for cached input tokens."""
     match = resolve_model_match(model)
@@ -1793,6 +1855,7 @@ def calculate_cost(
     cache_creation_tokens: int | None = None,
     cache_creation_1h_tokens: int | None = None,
     prompt_tokens: int | None = None,
+    at: datetime | None = None,
 ) -> tuple[float, float, float, float, float, str]:
     """Calculate estimated cost in USD with cache tier breakdown.
 
@@ -1816,6 +1879,8 @@ def calculate_cost(
         prompt_tokens: Full prompt length, which selects the long-context tier.
             Defaults to ``input_tokens``. Pass it when the provider reports cache
             writes separately from its input count, as Anthropic does.
+        at: When the call was made, which selects a dated price (see
+            :func:`effective_price`). Defaults to now.
 
     Returns:
         Tuple of (total_cost, input_cost, output_cost, cache_write_cost, cache_read_cost,
@@ -1839,8 +1904,15 @@ def calculate_cost(
     _load_registry()
     assert _PRICING is not None
 
-    if match.known and resolved_model in _PRICING and price_applies(model, match):
-        entry = _PRICING[resolved_model]
+    row = cast("dict[str, Any]", _PRICING.get(resolved_model) or {})
+    if (
+        match.known
+        and row
+        and price_applies(model, match)
+        # Open weights have no provider list price; the cost depends on the host.
+        and row.get("cost_scope") != "model_license_only"
+    ):
+        entry = effective_price(row, at)
         rate_in = entry["usd_per_1k_input"]
         rate_out = entry["usd_per_1k_output"]
         tier_threshold_raw = entry.get("tier_threshold")
@@ -1959,6 +2031,7 @@ class InferenceMetrics:
         "water_accounting_kind",
         "water_uncertainty_pct",
         "embodied_carbon_g",
+        "facility_energy_wh",
         "cost_usd",
         "cost_in_usd",
         "cost_out_usd",
@@ -2004,6 +2077,7 @@ class InferenceMetrics:
         self.water_accounting_kind: str | None = None
         self.water_uncertainty_pct: float | None = None
         self.embodied_carbon_g: float | None = None
+        self.facility_energy_wh: float | None = None
         self.cost_usd: float | None = None
         self.cost_in_usd: float | None = None
         self.cost_out_usd: float | None = None
@@ -2011,7 +2085,7 @@ class InferenceMetrics:
         self.cost_cache_read_usd: float = 0.0
         self.billing_tier: str = "list"
         self.signal_quality: Literal["live", "delayed", "blind", "unknown"] = "unknown"
-        self.grid_val: float = 0.0
+        self.grid_val: float | None = 0.0
         self.grid_ts: str | None = None
         self.usage: Any = None
         self.usage_estimated: bool = False
@@ -2079,7 +2153,6 @@ def prepare_inference_metrics(
         :class:`InferenceMetrics` with all computed values populated.
     """
     import hashlib
-    from datetime import datetime, timezone
 
     from vetch.sensing.grid import get_carbon_intensity
 
@@ -2163,9 +2236,25 @@ def prepare_inference_metrics(
                 energy_override["intercept_wh"] = cal.intercept_wh
 
     # 1. Grid intensity
-    grid_intensity = get_carbon_intensity(region)
+    # Never wait on the network inside the host's call (see get_carbon_intensity).
+    grid_intensity = get_carbon_intensity(region, background=True)
     metrics.signal_quality = grid_intensity.signal_quality
     metrics.grid_val = grid_intensity.intensity_gco2e_kwh
+    grid_problem = grid_intensity_problem(metrics.grid_val)
+    if grid_problem == "invalid":
+        metrics.warnings.append(
+            f"Grid intensity {metrics.grid_val!r} is not a usable number, so this "
+            "call's carbon is unknown."
+        )
+        metrics.signal_quality = "unknown"
+        metrics.grid_val = None
+    elif grid_problem == "capped":
+        metrics.warnings.append(
+            f"Grid intensity {metrics.grid_val:g} gCO2e/kWh is above the "
+            f"{MAX_GRID_INTENSITY_GCO2E_KWH:g} ceiling, so carbon uses "
+            f"{MAX_GRID_INTENSITY_GCO2E_KWH:g}. The reading is probably faulty."
+        )
+        metrics.grid_val = MAX_GRID_INTENSITY_GCO2E_KWH
     if grid_intensity.timestamp:
         ts = datetime.fromtimestamp(grid_intensity.timestamp, tz=timezone.utc)
         metrics.grid_ts = ts.isoformat().replace("+00:00", "Z")
@@ -2362,11 +2451,15 @@ def prepare_inference_metrics(
                 metrics.carbon_g, metrics.pue, metrics.pue_tier, metrics.pue_source = (
                     calculate_carbon(
                         metrics.energy_wh,
-                        metrics.grid_val,
+                        metrics.grid_val if metrics.grid_val is not None else math.nan,
                         model=model,
                         provider_hint=provider,
                     )
                 )
+                # The IT energy above plus the datacentre's overhead (cooling,
+                # power conversion), through the same PUE as carbon uses.
+                if metrics.pue is not None:
+                    metrics.facility_energy_wh = metrics.energy_wh * metrics.pue
                 water = calculate_water_with_provenance(
                     metrics.energy_wh,
                     model=model,
@@ -2387,17 +2480,22 @@ def prepare_inference_metrics(
                 metrics.embodied_carbon_g = calculate_embodied_carbon(
                     in_tokens, out_tokens, model
                 )
-                if baseline_energy_wh is not None and metrics.carbon_g is not None:
+                if (
+                    baseline_energy_wh is not None
+                    and metrics.carbon_g is not None
+                    and metrics.grid_val is not None
+                ):
                     baseline_carbon_g, *_ = calculate_carbon(
                         baseline_energy_wh,
                         metrics.grid_val,
                         model=model,
                         provider_hint=provider,
                     )
-                    metrics.cache_carbon_saving_g = max(
-                        0.0,
-                        baseline_carbon_g - metrics.carbon_g,
-                    )
+                    if baseline_carbon_g is not None:
+                        metrics.cache_carbon_saving_g = max(
+                            0.0,
+                            baseline_carbon_g - metrics.carbon_g,
+                        )
 
             if provider in _SELF_HOSTED_PROVIDERS:
                 # A self-hosted model has no per-token API price (you pay for the
@@ -2415,6 +2513,9 @@ def prepare_inference_metrics(
                 metrics.cost_out_usd = None
                 metrics.billing_tier = "unknown"
             else:
+                # One moment for every price lookup in this call, so a call made
+                # as a dated price ends is priced on one side of the change.
+                priced_at = datetime.now(timezone.utc)
                 (
                     metrics.cost_usd,
                     metrics.cost_in_usd,
@@ -2430,7 +2531,25 @@ def prepare_inference_metrics(
                     cache_creation_tokens=cache_creation_tokens,
                     cache_creation_1h_tokens=cache_creation_1h_tokens,
                     prompt_tokens=prompt_tokens,
+                    at=priced_at,
                 )
+                row = cast("dict[str, Any]", (_PRICING or {}).get(match.name) or {})
+                route = row.get("billing_route")
+                if metrics.billing_tier != "none" and row.get("unlisted_since"):
+                    metrics.warnings.append(
+                        f"'{match.name}' is no longer on its provider's pricing page "
+                        f"(checked {row['unlisted_since']}), so its cost uses the last "
+                        "published price."
+                    )
+                if (
+                    metrics.billing_tier != "none"
+                    and provider == "vertexai"
+                    and route == "gemini-developer-api"
+                ):
+                    metrics.warnings.append(
+                        f"The registry price for '{match.name}' is the Gemini Developer "
+                        "API's. Vertex AI may bill this model differently."
+                    )
                 if (
                     cache_read_tokens
                     and metrics.billing_tier != "none"
@@ -2445,16 +2564,25 @@ def prepare_inference_metrics(
                     metrics.cost_usd = None
                     metrics.cost_in_usd = None
                     metrics.cost_out_usd = None
-                    metrics.warnings.append(
-                        f"No list price for model '{model}', so its cost is blank, not "
-                        "zero."
-                        + (
-                            f" The nearest registry entry, '{match.name}', may cost "
-                            "much more or less."
-                            if match.known
-                            else ""
+                    priced_row = cast("dict[str, Any]", (_PRICING or {}).get(match.name) or {})
+                    open_weights = priced_row.get("cost_scope") == "model_license_only"
+                    if open_weights:
+                        metrics.warnings.append(
+                            f"'{match.name}' has open weights and no provider list "
+                            "price, so its cost is blank, not zero. Pass "
+                            "provider_hint='self-hosted' when you run it yourself."
                         )
-                    )
+                    else:
+                        metrics.warnings.append(
+                            f"No list price for model '{model}', so its cost is blank, "
+                            "not zero."
+                            + (
+                                f" The nearest registry entry, '{match.name}', may cost "
+                                "much more or less."
+                                if match.known
+                                else ""
+                            )
+                        )
 
             # Apply price multiplier
             if price_multiplier != 1.0 and metrics.cost_usd is not None:
@@ -2479,6 +2607,7 @@ def prepare_inference_metrics(
                     cache_creation_tokens=cache_creation_tokens,
                     cache_creation_1h_tokens=cache_creation_1h_tokens,
                     prompt_tokens=prompt_tokens,
+                    at=priced_at,
                 )
                 if uncached_cost is not None:
                     adjusted_uncached = uncached_cost * price_multiplier

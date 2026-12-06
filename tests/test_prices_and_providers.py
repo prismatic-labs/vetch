@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import importlib.util
 import json
 import os
 import sys
 import types
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace as NS
 from typing import Any
 from unittest.mock import Mock
@@ -250,7 +253,8 @@ def test_no_greenest_across_measured_and_guessed_energy() -> None:
         models=["gpt-4o-mini", "claude-haiku-5-5"], input_tokens=10, output_tokens=10
     )
     assert not any(row["is_greenest"] for row in mixed["comparisons"])
-    assert "no model is marked greenest" in mixed["comparison_warning"]
+    assert "Not enough evidence to name a greenest model" in mixed["comparison_warning"]
+    assert "claude-haiku-5-5" in mixed["comparison_warning"]
     measured = vetch_compare(models=["gpt-4o-mini", "gpt-4.1"], input_tokens=10, output_tokens=10)
     assert sum(row["is_greenest"] for row in measured["comparisons"]) == 1
 
@@ -282,3 +286,210 @@ def test_measured_energy_matches_the_paper(model: str, published_medium_wh: floa
     wh, tier, *_ = calculate_energy(1000, 1000, model)
     assert tier == 1
     assert wh == pytest.approx(published_medium_wh / 1.14, rel=0.01)
+
+
+# --- 0.13.1: batch once, dated prices, no greenest without evidence ------------
+
+
+def test_a_reported_batch_call_is_discounted_once(events: list[dict[str, Any]]) -> None:
+    anthropic = _sdk("anthropic")
+    usage = {"input_tokens": 1000, "output_tokens": 500, "service_tier": "batch"}
+    answer = {
+        "id": "m",
+        "type": "message",
+        "role": "assistant",
+        # A "-batch" name used to take 50% off, then the reported tier another 50%.
+        "model": "claude-sonnet-4-6-batch",
+        "content": [{"type": "text", "text": "hi"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": usage,
+    }
+    client = anthropic.Anthropic(api_key="k", http_client=_transport(anthropic, answer))
+    client.messages.create(model="claude-sonnet-4-6-batch", max_tokens=9, messages=[])
+    (event,) = events
+    assert event["estimated_cost_usd"] == pytest.approx((0.003 + 0.0075) / 2)  # $3/$15 per M
+    assert event["is_batch"] is True
+
+
+def _utc(*args: int) -> datetime:
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("model", ["gemini-3.6-flash", "gemini-3.8-flash"])
+def test_gemini_flash_introductory_price_ends_with_2026(model: str) -> None:
+    from vetch.calculation import calculate_cost
+
+    last_day = calculate_cost(1000, 1000, model, at=_utc(2026, 12, 31, 23, 59))
+    first_day = calculate_cost(1000, 1000, model, at=_utc(2027, 1, 1))
+    assert last_day[1:3] == pytest.approx((0.00075, 0.00375))
+    assert first_day[1:3] == pytest.approx((0.0015, 0.0075))
+    # 00:30 in Berlin on New Year's Day is still 2026 in UTC.
+    berlin = timezone(timedelta(hours=1))
+    assert calculate_cost(1000, 1000, model, at=datetime(2027, 1, 1, 0, 30, tzinfo=berlin))[
+        1
+    ] == pytest.approx(0.00075)
+    # Cached input stays a tenth of input in both periods.
+    cached = calculate_cost(1000, 0, model, cache_read_tokens=1000, at=_utc(2026, 12, 1))
+    assert cached[4] == pytest.approx(0.000075)
+
+
+def test_gemini_api_price_on_vertex_carries_a_warning() -> None:
+    event = vetch.record_usage("gemini-3.8-flash", 100, 100, provider_hint="vertexai", emit=False)
+    assert any("Vertex AI may bill" in w for w in event["vetch_warnings"])
+    plain = vetch.record_usage("gemini-3.8-flash", 100, 100, provider_hint="google", emit=False)
+    assert not any("Vertex AI may bill" in w for w in plain.get("vetch_warnings") or [])
+
+
+def test_effective_price_picks_the_period_that_contains_the_day() -> None:
+    from vetch.calculation import effective_price
+
+    row = {
+        "usd_per_1k_input": 1.0,
+        "usd_per_1k_output": 2.0,
+        "price_periods": [
+            {"effective_until": "2026-01-01", "usd_per_1k_input": 0.5},
+            {
+                "effective_from": "2026-06-01",
+                "effective_until": "2026-07-01",
+                "usd_per_1k_output": 9.0,
+            },
+        ],
+    }
+    assert effective_price(row, _utc(2025, 12, 31))["usd_per_1k_input"] == 0.5
+    assert effective_price(row, _utc(2026, 3, 1))["usd_per_1k_input"] == 1.0
+    june = effective_price(row, _utc(2026, 6, 15))
+    assert (june["usd_per_1k_input"], june["usd_per_1k_output"]) == (1.0, 9.0)
+    assert effective_price(row, _utc(2026, 7, 1))["usd_per_1k_output"] == 2.0
+
+
+def test_registry_check_rejects_bad_price_periods(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "check_registry_freshness",
+        Path(__file__).resolve().parent.parent / "scripts" / "check_registry_freshness.py",
+    )
+    assert spec is not None and spec.loader is not None
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    assert check.check_price_periods() == [], "the shipped registry is clean"
+
+    bad = {
+        "m": {
+            "usd_per_1k_input": 1.0,
+            "price_periods": [
+                {
+                    "effective_from": "2026-05-01",
+                    "effective_until": "2026-04-01",
+                    "as_of": "2026-01-01",
+                    "usd_per_1k_input": 0.5,
+                },
+                {"effective_until": "2026-06-01", "usd_per_1k_input": -1},
+                {"effective_from": "not a date", "as_of": "2026-01-01"},
+            ],
+        }
+    }
+    monkeypatch.setattr(check, "_load", lambda name: bad)
+    errors = "\n".join(check.check_price_periods())
+    for expected in (
+        "starts on or after it ends",
+        "has no as_of",
+        "must be a number of zero or more",
+        "unparseable effective_from",
+        "overrides no price",
+        "overlaps an earlier period",
+    ):
+        assert expected in errors, expected
+
+
+def test_compare_names_no_greenest_among_estimates() -> None:
+    from vetch.mcp.tools import vetch_compare
+
+    guesses = vetch_compare(
+        models=["claude-sonnet-5-5", "claude-opus-5", "claude-haiku-5-5"],
+        input_tokens=10,
+        output_tokens=10,
+    )
+    assert not any(row["is_greenest"] for row in guesses["comparisons"])
+    assert "Not enough evidence" in guesses["comparison_warning"]
+
+
+def test_compare_names_no_greenest_on_a_tie() -> None:
+    from vetch.mcp.tools import _greenest
+
+    rows = [
+        {"model": "a", "energy_tier": 1, "carbon_g": 1.0},
+        {"model": "b", "energy_tier": 0, "carbon_g": 1.0},
+        {"model": "c", "energy_tier": 2, "carbon_g": 2.0},
+    ]
+    greenest, reason = _greenest(rows)
+    assert greenest is None and reason is not None and "a, b have the same figure" in reason
+    rows[1]["carbon_g"] = 0.5
+    assert _greenest(rows) == (rows[1], None), "tier 0 is a measurement, not a guess"
+
+
+# --- 0.13.1: every price dated, long context, open weights ------------------------
+
+
+@pytest.mark.parametrize(
+    "model,short,long_",
+    [
+        # OpenAI pricing page, 2026-12-06: above 272K input tokens, 2x input, 1.5x output.
+        ("gpt-5.4", (2.50, 15.00), (5.00, 22.50)),
+        ("gpt-5.4-pro", (30.00, 180.00), (60.00, 270.00)),
+    ],
+)
+def test_gpt_5_4_long_context_price(
+    model: str, short: tuple[float, float], long_: tuple[float, float]
+) -> None:
+    from vetch.calculation import calculate_cost
+
+    _, cost_in, cost_out, *_ = calculate_cost(272_000, 1_000_000, model)
+    assert (cost_in / 0.272, cost_out) == pytest.approx(short)
+    _, cost_in, cost_out, *_ = calculate_cost(1_000_000, 1_000_000, model)
+    assert (cost_in, cost_out) == pytest.approx(long_)
+
+
+def test_a_price_no_longer_published_says_so() -> None:
+    event = vetch.record_usage("gpt-4", 100, 100, emit=False)
+    assert event["estimated_cost_usd"] is not None, "the last published price is kept"
+    assert any("no longer on its provider's pricing page" in w for w in event["vetch_warnings"])
+    current = vetch.record_usage("gpt-4o", 100, 100, emit=False)
+    assert not any("no longer" in w for w in current.get("vetch_warnings") or [])
+
+
+@pytest.mark.parametrize("model", ["llama-3.1-70b", "mixtral-8x7b", "gemma-4-31b-it"])
+def test_open_weights_have_no_list_price(model: str) -> None:
+    from vetch.calculation import calculate_cost
+
+    assert calculate_cost(1000, 1000, model)[-1] == "none"
+    hosted = vetch.record_usage(model, 1000, 1000, emit=False)
+    assert hosted["estimated_cost_usd"] is None, "a host charges for it; $0 would say free"
+    own = vetch.record_usage(model, 1000, 1000, provider_hint="self-hosted", emit=False)
+    assert own["estimated_cost_usd"] == 0
+
+
+def test_registry_check_wants_every_price_dated(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "check_registry_freshness",
+        Path(__file__).resolve().parent.parent / "scripts" / "check_registry_freshness.py",
+    )
+    assert spec is not None and spec.loader is not None
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    assert check.check_price_dates() == [], "the shipped registry is clean"
+    src = "https://example.org/pricing"
+    rows = {
+        "undated": {"usd_per_1k_input": 1.0, "source": src},
+        "checked": {"usd_per_1k_input": 1.0, "as_of": "2026-12-06", "source": src},
+        "gone": {"usd_per_1k_input": 1.0, "unlisted_since": "2026-12-6", "source": src},
+        "unsourced": {"usd_per_1k_input": 1.0, "as_of": "2026-12-06"},
+        "gemini-x": {"usd_per_1k_input": 1.0, "as_of": "2026-12-06", "source": src},
+        "open": {"usd_per_1k_input": 0.0, "cost_scope": "model_license_only"},
+    }
+    monkeypatch.setattr(check, "_load", lambda name: rows)
+    errors = check.check_price_dates()
+    assert len(errors) == 4, errors
+    assert any("'undated' has neither as_of" in e for e in errors)
+    assert any("'gone'" in e and "unlisted_since" in e for e in errors)  # not YYYY-MM-DD
+    assert any("'unsourced' needs a source" in e for e in errors)
+    assert any("'gemini-x' needs a billing_route" in e for e in errors)
