@@ -25,7 +25,7 @@ TRUNC_MIN_COUNT = 3
 BABBLE_AVG_OUTPUT_TOKENS_TRIGGER = 1500
 BABBLE_HIGH_AVG_OUTPUT_TOKENS_TRIGGER = 3000
 BABBLE_MIN_REQUESTS = 10
-ZOMBIE_INPUT_SIMILARITY_TRIGGER = 0.80
+ZOMBIE_REPEATED_INPUT_LENGTH_TRIGGER = 0.80
 ZOMBIE_OUTPUT_CV_TRIGGER = 0.15
 ZOMBIE_MIN_WINDOW = 5
 CONTEXT_SNOWBALL_MIN_WINDOW = 8
@@ -75,7 +75,15 @@ def _summary_evidence(*keys: str) -> Callable[[SessionStats], dict[str, Any]]:
     return evidence
 
 
+# Threshold keys renamed in 0.13.1, new name -> old name. The old name still
+# works when the new one is not set.
+_DEPRECATED_THRESHOLD_KEYS = {"repeated_input_length": "input_similarity"}
+
+
 def _threshold(stats: SessionStats, code: str, key: str, default: float) -> float:
+    old = _DEPRECATED_THRESHOLD_KEYS.get(key)
+    if old is not None:
+        default = stats.advisory_threshold(code, old, default)
     return stats.advisory_threshold(code, key, default)
 
 
@@ -83,8 +91,8 @@ def _stall_confidence(stats: SessionStats) -> str:
     summary = stats.summary()
     window_size = int(summary.get("recent_window_size") or 0)
     low_fraction = float(summary.get("recent_low_output_fraction") or 0.0)
-    input_similarity = float(summary.get("recent_input_similarity") or 0.0)
-    if window_size >= 20 and low_fraction >= 0.9 and input_similarity >= 0.8:
+    repeated_input_length = float(summary.get("recent_repeated_input_length") or 0.0)
+    if window_size >= 20 and low_fraction >= 0.9 and repeated_input_length >= 0.8:
         return "high"
     if window_size >= 10 and low_fraction >= STALL_FRACTION_TRIGGER:
         return "medium"
@@ -154,14 +162,14 @@ def _trunc_confidence(stats: SessionStats) -> str:
 def _zombie_confidence(stats: SessionStats) -> str:
     summary = stats.summary()
     window_size = int(summary.get("recent_window_size") or 0)
-    input_similarity = float(summary.get("recent_input_similarity") or 0.0)
+    repeated_input_length = float(summary.get("recent_repeated_input_length") or 0.0)
     output_cv = float(summary.get("recent_output_token_cv") or 0.0)
     min_window = int(_threshold(stats, "ZOMBIE-001", "min_window", ZOMBIE_MIN_WINDOW))
     input_trigger = _threshold(
         stats,
         "ZOMBIE-001",
-        "input_similarity",
-        ZOMBIE_INPUT_SIMILARITY_TRIGGER,
+        "repeated_input_length",
+        ZOMBIE_REPEATED_INPUT_LENGTH_TRIGGER,
     )
     output_cv_trigger = _threshold(
         stats,
@@ -171,13 +179,13 @@ def _zombie_confidence(stats: SessionStats) -> str:
     )
     if (
         window_size >= 10
-        and input_similarity >= 0.9
+        and repeated_input_length >= 0.9
         and output_cv <= 0.08
     ):
         return "high"
     if (
         window_size >= min_window
-        and input_similarity >= input_trigger
+        and repeated_input_length >= input_trigger
         and output_cv <= output_cv_trigger
     ):
         return "medium"
@@ -222,7 +230,7 @@ def _empty_visible_confidence(stats: SessionStats) -> str:
     summary = stats.summary()
     empty_fraction = float(summary.get("recent_empty_visible_output_fraction") or 0.0)
     empty_count = int(summary.get("recent_empty_visible_output_count") or 0)
-    avg_output_tokens = float(summary.get("recent_avg_output_tokens") or 0.0)
+    avg_generated_tokens = float(summary.get("recent_avg_generated_tokens") or 0.0)
     cap_hit_fraction = float(summary.get("recent_output_cap_hit_fraction") or 0.0)
     cap_hit_count = int(summary.get("recent_output_cap_hit_count") or 0)
     fraction_trigger = _threshold(
@@ -238,7 +246,7 @@ def _empty_visible_confidence(stats: SessionStats) -> str:
         and cap_hit_fraction >= 0.8
     ):
         return "high"
-    if empty_count >= 10 and empty_fraction >= 0.8 and avg_output_tokens >= 100:
+    if empty_count >= 10 and empty_fraction >= 0.8 and avg_generated_tokens >= 100:
         return "high"
     if empty_count >= 4 and empty_fraction >= fraction_trigger:
         return "medium"
@@ -312,7 +320,7 @@ _ADVISORY_SPECS: dict[str, AdvisorySpec] = {
             "recent_window_size",
             "recent_low_output_count",
             "recent_low_output_fraction",
-            "recent_input_similarity",
+            "recent_repeated_input_length",
             "recent_stalled_cost_usd",
         ),
         confidence=_stall_confidence,
@@ -329,7 +337,7 @@ _ADVISORY_SPECS: dict[str, AdvisorySpec] = {
         evidence=_summary_evidence(
             "total_requests",
             "recent_window_size",
-            "recent_input_similarity",
+            "recent_repeated_input_length",
             "recent_avg_output_tokens",
             "recent_output_token_cv",
         ),
@@ -600,7 +608,7 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
     recent_low = summary.get("recent_low_output_count", 0)
     low_fraction = summary.get("recent_low_output_fraction", 0.0)
     window_size = summary.get("recent_window_size", 0)
-    input_similarity = summary.get("recent_input_similarity", 0.0)
+    repeated_input_length = summary.get("recent_repeated_input_length", 0.0)
     stalled_cost = summary.get("recent_stalled_cost_usd", 0.0)
     stall_low_threshold = int(
         summary.get("recent_low_output_threshold")
@@ -616,7 +624,7 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
         stats.total_requests > 10
         and window_size >= 10
         and low_fraction >= STALL_FRACTION_TRIGGER
-        and input_similarity >= 0.5
+        and repeated_input_length >= 0.5
     ):
         severity = "CRITICAL" if stalled_cost > 5.0 else "WARNING"
         advisories.append(Advisory(
@@ -626,8 +634,9 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
             description=(
                 f"{recent_low} of last {window_size} calls produced "
                 f"<{stall_low_threshold} output tokens "
-                f"({low_fraction:.0%} of window) with {input_similarity:.0%} input "
-                "similarity. This suggests a stalled agentic loop - the model may be "
+                f"({low_fraction:.0%} of window), and {repeated_input_length:.0%} had "
+                "the same input length. This suggests a stalled agentic loop - the "
+                "model may be "
                 "stuck on repeated tool failures or empty completions. "
                 f"Estimated wasted cost: ${stalled_cost:.2f}. "
                 "Security signal: repetitive low-output loops can be consistent with "
@@ -643,9 +652,9 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
     # Distinct from STALL-001: output is not low. The model is still producing
     # normal-length text, but a stable repeated pattern suggests the task may
     # have completed while inference continued.
-    # Limitation: uses input token-count identity as the similarity proxy, so it
+    # Limitation: uses input token-count identity (repeated input length), so it
     # only fires on strict replay loops (same prompt length). Accumulating-context
-    # drift (growing inputs) will not satisfy input_similarity and should be
+    # drift (growing inputs) will not satisfy repeated_input_length and should be
     # caught by CTX-001 instead. Tool-call-rate tracking is the planned signal
     # for post-completion loops with varying context.
     avg_output_tokens = float(summary.get("recent_avg_output_tokens") or 0.0)
@@ -656,8 +665,8 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
     zombie_input_sim = _threshold(
         stats,
         "ZOMBIE-001",
-        "input_similarity",
-        ZOMBIE_INPUT_SIMILARITY_TRIGGER,
+        "repeated_input_length",
+        ZOMBIE_REPEATED_INPUT_LENGTH_TRIGGER,
     )
     zombie_output_cv = _threshold(
         stats,
@@ -667,7 +676,7 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
     )
     if (
         window_size >= zombie_min_window
-        and input_similarity >= zombie_input_sim
+        and repeated_input_length >= zombie_input_sim
         and avg_output_tokens > stall_low_threshold
         and output_cv <= zombie_output_cv
     ):
@@ -676,13 +685,13 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
             severity="WARNING",
             title="Post-completion drift detected",
             description=(
-                f"Last {window_size} calls used highly similar inputs "
-                f"({input_similarity:.0%}) and generated normal-length outputs "
+                f"{repeated_input_length:.0%} of the last {window_size} calls had the "
+                "same input length, and they generated normal-length outputs "
                 f"averaging {avg_output_tokens:,.0f} tokens with low length "
                 f"variation (CV {output_cv:.2f}). The model is replaying a nearly "
                 "identical prompt and producing consistent-length responses - a "
-                "strict replay loop. Note: this advisory uses input token-count "
-                "identity as its similarity signal; it does not fire on "
+                "strict replay loop. Note: this advisory compares input lengths, "
+                "not their content; it does not fire on "
                 "accumulating-context drift. Check CTX-001 if input tokens are growing. "
                 "Security signal: continued inference after likely completion can "
                 "support review for excessive agency and unbounded consumption."
@@ -769,7 +778,8 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
         visible_count_window >= empty_min_window
         and empty_visible_count >= 4
         and empty_visible_fraction >= empty_fraction
-        and avg_output_tokens >= EMPTY_VISIBLE_OUTPUT_TOKEN_THRESHOLD
+        and float(summary.get("recent_avg_generated_tokens") or 0.0)
+        >= EMPTY_VISIBLE_OUTPUT_TOKEN_THRESHOLD
     ):
         cap_sentence = (
             f" {output_cap_hit_count} of those calls appear to have hit the requested "

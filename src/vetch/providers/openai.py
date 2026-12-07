@@ -18,20 +18,33 @@ We never store prompt or completion text.
 
 from __future__ import annotations
 
-import contextlib
-import functools
-import inspect
 import logging
 import re
 import threading
-import types
 import weakref
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
+from vetch._instrumentation import (
+    HookedOriginal,
+    hook_method,
+    is_metered,
+    original_of,
+    report_not_hooked,
+)
 from vetch._stall import apply_stall_action, looks_like_param_mismatch
-from vetch.context import get_active_context
-from vetch.proxy import is_vetch_patched
+from vetch._streams import (
+    AsyncStreamMixin,
+    BaseStreamWrapper,
+    fail_open_metering,
+    is_async_callable,
+    meter_raw_response,
+    patch_init,
+    raw_response_mode,
+    restore_instance_method,
+)
+from vetch.compat import get_openai_version, warn_if_untested
+from vetch.context import get_active_context, mark_call_start
 
 if TYPE_CHECKING:
     from vetch.schema import Usage
@@ -39,40 +52,100 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _fail_open_metering(func: Any) -> Any:
-    """Decorator: a metering hook must never break the host LLM call.
-
-    CLAUDE.md's #1 non-negotiable is fail-open — if Vetch's post-call capture
-    raises (e.g. ``response.output_text`` is a computed SDK property that can
-    throw on tool-call-only / refusal responses), we log and swallow rather than
-    propagate, so the caller still receives its successful result. Applied to the
-    chat, embeddings, and responses ``_after_*_create`` hooks.
-    """
-
-    @functools.wraps(func)
-    def _wrapper(*args: Any, **kwargs: Any) -> Any:
-        try:
-            return func(*args, **kwargs)
-        except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
-            logger.warning(
-                "vetch: metering hook %s failed (%s); continuing without tracking",
-                getattr(func, "__name__", "?"),
-                e,
-            )
-            return None
-
-    return _wrapper
-
 # Thread-safe per-client storage for original methods
 # Using WeakKeyDictionary so clients can be garbage collected
 _client_originals: WeakKeyDictionary[Any, Any] = WeakKeyDictionary()
 _client_lock = threading.Lock()
+
+# chat.completions.parse (structured outputs) posts directly instead of going
+# through create, so it has its own original. Guarded by _client_lock.
+_parse_originals: WeakKeyDictionary[Any, Any] = WeakKeyDictionary()
 
 # Responses API (client.responses.create / .parse) originals. A single
 # ``responses`` object carries two patchable methods, so we store a per-object
 # {method_name: original_callable} map rather than a single callable (as
 # _client_originals does for chat/embeddings). Guarded by _client_lock.
 _responses_originals: WeakKeyDictionary[Any, dict[str, Any]] = WeakKeyDictionary()
+
+
+def _request_stream_usage(kwargs: dict[str, Any]) -> bool:
+    """Ask OpenAI for the final usage chunk unless the caller already decided.
+
+    The caller's ``stream_options`` may be absent, ``None``, the SDK's "omitted"
+    sentinel, or a dict they reuse elsewhere, so it is copied and never mutated.
+
+    Returns:
+        True if the usage chunk is there only because Vetch asked for it. That
+        chunk has an empty ``choices`` list, which breaks the usual
+        ``chunk.choices[0]`` loop, so the stream wrapper keeps it to itself.
+    """
+    options = kwargs.get("stream_options")
+    merged = dict(options) if isinstance(options, dict) else {}
+    if "include_usage" in merged:
+        return False
+    merged["include_usage"] = True
+    kwargs["stream_options"] = merged
+    return True
+
+
+def _meter_chat_result(
+    result: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    provider: str,
+    stream_cls: Any,
+    hide_usage_chunk: bool,
+) -> Any:
+    """Meter a chat completion and return what the host should receive."""
+    is_stream = bool(kwargs.get("stream", False))
+
+    def observe(value: Any) -> Any:
+        if is_stream:
+            return stream_cls(
+                value,
+                model_hint=kwargs.get("model", "unknown"),
+                provider=provider,
+                hide_usage_chunk=hide_usage_chunk,
+            )
+        _after_create(value, *args, _vetch_provider=provider, **kwargs)
+        return value
+
+    return _observe_result(result, kwargs, observe, is_stream)
+
+
+def _meter_responses_result(
+    result: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    provider: str,
+    stream_cls: Any,
+) -> Any:
+    """Meter a Responses API call and return what the host should receive."""
+    is_stream = bool(kwargs.get("stream", False))
+
+    def observe(value: Any) -> Any:
+        if is_stream:
+            return stream_cls(
+                value, model_hint=kwargs.get("model", "unknown"), provider=provider
+            )
+        _after_responses_create(value, *args, _vetch_provider=provider, **kwargs)
+        return value
+
+    return _observe_result(result, kwargs, observe, is_stream)
+
+
+def _observe_result(result: Any, kwargs: dict[str, Any], observe: Any, is_stream: bool) -> Any:
+    mode = raw_response_mode(kwargs)
+    if mode is not None:
+        # with_raw_response / with_streaming_response: the host gets the SDK's
+        # response object back, and Vetch meters what it parses to.
+        meter_raw_response(result, mode, observe, is_stream=is_stream)
+        return result
+    try:
+        return observe(result)
+    except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
+        logger.warning("vetch: could not meter the call (%s); continuing without tracking", e)
+        return result
 
 
 class _WeakChatWrapper:
@@ -102,6 +175,7 @@ class _WeakChatWrapper:
         completions = self._completions_ref()
         if completions is None:
             raise RuntimeError("Completions object was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[completions]
 
@@ -116,20 +190,17 @@ class _WeakChatWrapper:
         if rerouted and original_model and ctx is not None:
             ctx.attribution_model = original_model
 
-        is_stream = kwargs.get("stream", False)
+        is_stream = bool(kwargs.get("stream", False))
+        hide_usage_chunk = False
 
         if is_stream:
-            kwargs.setdefault("stream_options", {}).setdefault("include_usage", True)
+            hide_usage_chunk = _request_stream_usage(kwargs)
 
         try:
             result = original(completions, *args, **kwargs)
-
-            if is_stream:
-                model_hint = kwargs.get("model", "unknown")
-                return StreamWrapper(result, model_hint=model_hint, provider=self._provider)
-
-            _after_create(result, *args, _vetch_provider=self._provider, **kwargs)
-            return result
+            return _meter_chat_result(
+                result, args, kwargs, self._provider, StreamWrapper, hide_usage_chunk
+            )
 
         except Exception as e:
             # Fail-open reroute: if the substituted model rejected the call
@@ -145,11 +216,9 @@ class _WeakChatWrapper:
                 kwargs["model"] = original_model
                 try:
                     result = original(completions, *args, **kwargs)
-                    if is_stream:
-                        model_hint = kwargs.get("model", "unknown")
-                        return StreamWrapper(result, model_hint=model_hint, provider=self._provider)
-                    _after_create(result, *args, _vetch_provider=self._provider, **kwargs)
-                    return result
+                    return _meter_chat_result(
+                        result, args, kwargs, self._provider, StreamWrapper, hide_usage_chunk
+                    )
                 except Exception as fallback_err:
                     _on_create_error(fallback_err, provider=self._provider)
                     raise
@@ -178,6 +247,7 @@ class _WeakAsyncChatWrapper:
         completions = self._completions_ref()
         if completions is None:
             raise RuntimeError("Completions object was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[completions]
 
@@ -191,20 +261,17 @@ class _WeakAsyncChatWrapper:
         if rerouted and original_model and ctx is not None:
             ctx.attribution_model = original_model
 
-        is_stream = kwargs.get("stream", False)
+        is_stream = bool(kwargs.get("stream", False))
+        hide_usage_chunk = False
 
         if is_stream:
-            kwargs.setdefault("stream_options", {}).setdefault("include_usage", True)
+            hide_usage_chunk = _request_stream_usage(kwargs)
 
         try:
             result = await original(completions, *args, **kwargs)
-
-            if is_stream:
-                model_hint = kwargs.get("model", "unknown")
-                return AsyncStreamWrapper(result, model_hint=model_hint, provider=self._provider)
-
-            _after_create(result, *args, _vetch_provider=self._provider, **kwargs)
-            return result
+            return _meter_chat_result(
+                result, args, kwargs, self._provider, AsyncStreamWrapper, hide_usage_chunk
+            )
 
         except Exception as e:
             # Fail-open reroute (see sync wrapper for rationale).
@@ -218,13 +285,14 @@ class _WeakAsyncChatWrapper:
                 kwargs["model"] = original_model
                 try:
                     result = await original(completions, *args, **kwargs)
-                    if is_stream:
-                        model_hint = kwargs.get("model", "unknown")
-                        return AsyncStreamWrapper(
-                            result, model_hint=model_hint, provider=self._provider
-                        )
-                    _after_create(result, *args, _vetch_provider=self._provider, **kwargs)
-                    return result
+                    return _meter_chat_result(
+                        result,
+                        args,
+                        kwargs,
+                        self._provider,
+                        AsyncStreamWrapper,
+                        hide_usage_chunk,
+                    )
                 except Exception as fallback_err:
                     _on_create_error(fallback_err, provider=self._provider)
                     raise
@@ -257,6 +325,7 @@ class _WeakEmbeddingsWrapper:
         embeddings = self._embeddings_ref()
         if embeddings is None:
             raise RuntimeError("Embeddings object was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[embeddings]
 
@@ -295,6 +364,7 @@ class _WeakAsyncEmbeddingsWrapper:
         embeddings = self._embeddings_ref()
         if embeddings is None:
             raise RuntimeError("Embeddings object was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[embeddings]
 
@@ -338,6 +408,7 @@ class _WeakResponsesWrapper:
         responses = self._responses_ref()
         if responses is None:
             raise RuntimeError("Responses object was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[responses][self._method_name]
         ctx = get_active_context()
@@ -348,17 +419,11 @@ class _WeakResponsesWrapper:
         if rerouted and original_model and ctx is not None:
             ctx.attribution_model = original_model
 
-        is_stream = kwargs.get("stream", False)
-
         try:
             result = original(responses, *args, **kwargs)
-            if is_stream:
-                model_hint = kwargs.get("model", "unknown")
-                return ResponsesStreamWrapper(
-                    result, model_hint=model_hint, provider=self._provider
-                )
-            _after_responses_create(result, *args, _vetch_provider=self._provider, **kwargs)
-            return result
+            return _meter_responses_result(
+                result, args, kwargs, self._provider, ResponsesStreamWrapper
+            )
 
         except Exception as e:
             if rerouted and original_model and looks_like_param_mismatch(e):
@@ -371,15 +436,9 @@ class _WeakResponsesWrapper:
                 kwargs["model"] = original_model
                 try:
                     result = original(responses, *args, **kwargs)
-                    if is_stream:
-                        model_hint = kwargs.get("model", "unknown")
-                        return ResponsesStreamWrapper(
-                            result, model_hint=model_hint, provider=self._provider
-                        )
-                    _after_responses_create(
-                        result, *args, _vetch_provider=self._provider, **kwargs
+                    return _meter_responses_result(
+                        result, args, kwargs, self._provider, ResponsesStreamWrapper
                     )
-                    return result
                 except Exception as fallback_err:
                     _on_create_error(fallback_err, provider=self._provider)
                     raise
@@ -411,6 +470,7 @@ class _WeakAsyncResponsesWrapper:
         responses = self._responses_ref()
         if responses is None:
             raise RuntimeError("Responses object was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[responses][self._method_name]
         ctx = get_active_context()
@@ -419,17 +479,11 @@ class _WeakAsyncResponsesWrapper:
         if rerouted and original_model and ctx is not None:
             ctx.attribution_model = original_model
 
-        is_stream = kwargs.get("stream", False)
-
         try:
             result = await original(responses, *args, **kwargs)
-            if is_stream:
-                model_hint = kwargs.get("model", "unknown")
-                return AsyncResponsesStreamWrapper(
-                    result, model_hint=model_hint, provider=self._provider
-                )
-            _after_responses_create(result, *args, _vetch_provider=self._provider, **kwargs)
-            return result
+            return _meter_responses_result(
+                result, args, kwargs, self._provider, AsyncResponsesStreamWrapper
+            )
 
         except Exception as e:
             if rerouted and original_model and looks_like_param_mismatch(e):
@@ -442,20 +496,24 @@ class _WeakAsyncResponsesWrapper:
                 kwargs["model"] = original_model
                 try:
                     result = await original(responses, *args, **kwargs)
-                    if is_stream:
-                        model_hint = kwargs.get("model", "unknown")
-                        return AsyncResponsesStreamWrapper(
-                            result, model_hint=model_hint, provider=self._provider
-                        )
-                    _after_responses_create(
-                        result, *args, _vetch_provider=self._provider, **kwargs
+                    return _meter_responses_result(
+                        result, args, kwargs, self._provider, AsyncResponsesStreamWrapper
                     )
-                    return result
                 except Exception as fallback_err:
                     _on_create_error(fallback_err, provider=self._provider)
                     raise
             _on_create_error(e, provider=self._provider)
             raise
+
+
+def _cache_write_tokens(details: Any) -> int | None:
+    """Tokens written to the prompt cache, which newer models price above input.
+
+    Already part of the prompt count. The Python SDK does not declare the field
+    yet, but passes through what the API sends.
+    """
+    value = getattr(details, "cache_write_tokens", None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def extract_usage(response: Any) -> tuple[Usage | None, int | None, int | None]:
@@ -479,6 +537,7 @@ def extract_usage(response: Any) -> tuple[Usage | None, int | None, int | None]:
     prompt_details = getattr(usage, "prompt_tokens_details", None)
     if prompt_details:
         cache_read_tokens = getattr(prompt_details, "cached_tokens", None)
+        cache_creation_tokens = _cache_write_tokens(prompt_details)
 
     # Extract image tokens if available (GPT-4 Vision, GPT-4o)
     # OpenAI API includes image tokens in prompt_tokens_details
@@ -606,8 +665,7 @@ def extract_responses_usage(response: Any) -> tuple[Usage | None, int | None, in
     calculation engine re-adds reasoning for energy purposes.
 
     Returns:
-        Tuple of (Usage dict, cache_read_tokens, cache_creation_tokens). The
-        Responses API does not report cache-creation tokens, so that is None.
+        Tuple of (Usage dict, cache_read_tokens, cache_creation_tokens).
     """
     usage = getattr(response, "usage", None)
     if usage is None:
@@ -618,11 +676,13 @@ def extract_responses_usage(response: Any) -> tuple[Usage | None, int | None, in
     total_tokens = getattr(usage, "total_tokens", 0) or 0
 
     cache_read_tokens = None
+    cache_creation_tokens: int | None = None
     image_input_tokens = 0
     image_count = 0
     input_details = getattr(usage, "input_tokens_details", None)
     if input_details is not None:
         cache_read_tokens = getattr(input_details, "cached_tokens", None)
+        cache_creation_tokens = _cache_write_tokens(input_details)
         # Visual input breakdown. The Responses API folds image tokens into
         # ``input_tokens``; when it also itemizes them under input_tokens_details
         # we surface the visual portion as a first-class quantity so it can be
@@ -674,7 +734,7 @@ def extract_responses_usage(response: Any) -> tuple[Usage | None, int | None, in
             "total_tokens": reasoning_tokens,
         }
 
-    return usage_dict, cache_read_tokens, None
+    return usage_dict, cache_read_tokens, cache_creation_tokens
 
 
 def extract_responses_diagnostics(response: Any) -> tuple[int | None, str | None]:
@@ -819,7 +879,13 @@ def _infer_openai_provider(base_url: str | None) -> str:
     return "openai-compatible"
 
 
-@_fail_open_metering
+def _price_mode(response: Any) -> dict[str, Any] | None:
+    """The service tier OpenAI says it used (flex, priority/fast, default)."""
+    tier = getattr(response, "service_tier", None)
+    return {"service_tier": tier} if isinstance(tier, str) and tier else None
+
+
+@fail_open_metering
 def _after_create(
     result: Any, *args: Any, _vetch_provider: str = "openai", **kwargs: Any
 ) -> None:
@@ -871,10 +937,12 @@ def _after_create(
                 visible_output_chars=visible_chars,
                 finish_reason=finish_reason,
                 requested_max_tokens=_requested_max_tokens(kwargs),
+                price_mode=_price_mode(result),
                 **cap_kwargs,
             )
 
 
+@fail_open_metering
 def _on_create_error(error: BaseException, provider: str = "openai") -> None:
     """Hook called when chat.completions.create fails."""
     from vetch.wrapper import auto_context_for_instrumented_call
@@ -891,7 +959,7 @@ def _on_create_error(error: BaseException, provider: str = "openai") -> None:
             )
 
 
-@_fail_open_metering
+@fail_open_metering
 def _after_responses_create(
     result: Any, *args: Any, _vetch_provider: str = "openai", **kwargs: Any
 ) -> None:
@@ -925,10 +993,11 @@ def _after_responses_create(
                 visible_output_chars=visible_chars,
                 finish_reason=finish_reason,
                 requested_max_tokens=_requested_responses_max_tokens(kwargs),
+                price_mode=_price_mode(result),
             )
 
 
-@_fail_open_metering
+@fail_open_metering
 def _after_embeddings_create(
     result: Any, *args: Any, _vetch_provider: str = "openai", **kwargs: Any
 ) -> None:
@@ -957,6 +1026,7 @@ def _after_embeddings_create(
             )
 
 
+@fail_open_metering
 def _on_embeddings_error(error: BaseException, _vetch_provider: str = "openai") -> None:
     """Hook called when embeddings.create fails."""
     from vetch.wrapper import auto_context_for_instrumented_call
@@ -975,68 +1045,47 @@ def _on_embeddings_error(error: BaseException, _vetch_provider: str = "openai") 
             )
 
 
-class StreamWrapper:
+class StreamWrapper(BaseStreamWrapper):
     """Wrapper for OpenAI streaming responses.
 
     Counts characters without accumulating content.
     Captures final usage from the last chunk if available.
     """
 
-    def __init__(self, stream: Any, model_hint: str = "unknown", provider: str = "openai") -> None:
+    def __init__(
+        self,
+        stream: Any,
+        model_hint: str = "unknown",
+        provider: str = "openai",
+        hide_usage_chunk: bool = False,
+    ) -> None:
         """Initialize stream wrapper.
 
         Args:
             stream: The original OpenAI stream.
             model_hint: Model name from the request kwargs (used for tiktoken).
             provider: Provider label (e.g. "openai" or "ollama").
+            hide_usage_chunk: True when the final usage chunk was requested by
+                Vetch and not by the caller, so the caller must not see it.
         """
-        self._stream = stream
-        self._accumulated_chars = 0
+        super().__init__(stream)
         self._model = "unknown"
+        self._price_mode: dict[str, Any] | None = None
+        self._model_hint = model_hint if isinstance(model_hint, str) else "unknown"
         self._provider = provider
+        self._hide_usage_chunk = hide_usage_chunk
         self._final_usage: Usage | None = None
         self._cache_read_tokens: int | None = None
         self._cache_creation_tokens: int | None = None
-        self._complete = False
-        self._error = False
-        self._error_type: str | None = None
-        self._captured = False
-
-        # Tier 1: tiktoken buffered counting (~100-char buffer reduces encode() call frequency)
-        from vetch.calculation import _get_tiktoken_encoding
-
-        self._tiktoken_enc = _get_tiktoken_encoding(model_hint)
-        self._tik_token_count = 0
-        self._tik_buffer = ""  # flushed every ~100 chars
-
-        # Tier 2: script-aware char counting (only first _SCRIPT_SAMPLE_LIMIT chars sampled)
-        self._hiragana_katakana_chars = 0  # \u3040-\u30ff
-        self._cjk_ideograph_chars = 0  # \u4e00-\u9fff
-        self._hangul_chars = 0  # \uac00-\ud7a3
-        self._script_sample_chars = 0  # chars seen during sampling window
         self._stream_tool_calls: dict[int, dict[str, str]] = {}
+        self._init_text_meter(model_hint)
 
-    def __iter__(self) -> StreamWrapper:
-        """Return self as iterator."""
-        return self
-
-    def __next__(self) -> Any:
-        """Get next chunk from stream."""
-        try:
-            chunk = next(self._stream)
-            self._process_chunk(chunk)
-            return chunk
-
-        except StopIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
+    def _is_internal_chunk(self, chunk: Any) -> bool:
+        return (
+            self._hide_usage_chunk
+            and bool(getattr(chunk, "usage", None))
+            and not getattr(chunk, "choices", None)
+        )
 
     def _process_chunk(self, chunk: Any) -> None:
         """Process a chunk to update counters."""
@@ -1044,6 +1093,7 @@ class StreamWrapper:
         model = getattr(chunk, "model", None)
         if model:
             self._model = model
+        self._price_mode = _price_mode(chunk) or self._price_mode
 
         # Count characters (not accumulate content)
         # Defensive access: verify choices exists and has elements
@@ -1053,79 +1103,28 @@ class StreamWrapper:
             if delta:
                 content = getattr(delta, "content", None)
                 if content:
-                    self._accumulated_chars += len(content)
-                    if self._tiktoken_enc is not None:
-                        # Tier 1: buffer chunks; encode when buffer reaches ~100 chars
-                        self._tik_buffer += content
-                        if len(self._tik_buffer) >= 100:
-                            self._tik_token_count += len(
-                                self._tiktoken_enc.encode(self._tik_buffer)
-                            )
-                            self._tik_buffer = ""
-                    else:
-                        # Tier 2: sample only the first _SCRIPT_SAMPLE_LIMIT chars
-                        from vetch.calculation import _SCRIPT_SAMPLE_LIMIT
-
-                        if self._script_sample_chars < _SCRIPT_SAMPLE_LIMIT:
-                            for ch in content:
-                                cp = ord(ch)
-                                if 0x3040 <= cp <= 0x30FF:
-                                    self._hiragana_katakana_chars += 1
-                                elif 0x4E00 <= cp <= 0x9FFF:
-                                    self._cjk_ideograph_chars += 1
-                                elif 0xAC00 <= cp <= 0xD7A3:
-                                    self._hangul_chars += 1
-                            self._script_sample_chars += len(content)
+                    self._meter_text(content)
 
         from vetch.capabilities import accumulate_openai_stream_tool_call
 
         accumulate_openai_stream_tool_call(self._stream_tool_calls, chunk)
 
-        # Check for usage in chunk (OpenAI includes in final chunk with stream_options)
-        usage = getattr(chunk, "usage", None)
-        if usage:
-            self._final_usage = cast(
-                "Usage",
-                {
-                    "text": {
-                        "input_tokens": getattr(usage, "prompt_tokens", 0),
-                        "output_tokens": getattr(usage, "completion_tokens", 0),
-                        "total_tokens": getattr(usage, "total_tokens", 0),
-                    }
-                },
-            )
-            # Extract cache tokens if available
-            prompt_details = getattr(usage, "prompt_tokens_details", None)
-            if prompt_details:
-                self._cache_read_tokens = getattr(prompt_details, "cached_tokens", None)
+        # OpenAI includes usage in the final chunk with stream_options.
+        if getattr(chunk, "usage", None):
+            usage, cache_read, cache_creation = extract_usage(chunk)
+            self._final_usage = usage
+            self._cache_read_tokens = cache_read
+            self._cache_creation_tokens = cache_creation
 
-    @_fail_open_metering
     def _capture_to_context(self) -> None:
         """Capture final metadata to active context (or create auto-context)."""
         if self._captured:
             return
         self._captured = True
 
-        from vetch.calculation import _detect_content_type_hint
         from vetch.wrapper import auto_context_for_instrumented_call
 
-        # Flush any remaining tiktoken buffer
-        if self._tiktoken_enc is not None and self._tik_buffer:
-            self._tik_token_count += len(self._tiktoken_enc.encode(self._tik_buffer))
-            self._tik_buffer = ""
-
-        content_type_hint = (
-            "en"
-            if self._tiktoken_enc is not None
-            else _detect_content_type_hint(
-                self._hiragana_katakana_chars,
-                self._cjk_ideograph_chars,
-                self._hangul_chars,
-                self._script_sample_chars,
-            )
-        )
-
-        ctx = get_active_context()
+        self._flush_text_meter()
 
         from vetch.capabilities import finalize_openai_stream_tools, merge_capability_capture
 
@@ -1138,12 +1137,16 @@ class StreamWrapper:
             tools_invoked=invoked,
             tool_call_count=tool_count,
         )
-        model = self._model
-        if ctx is not None and ctx.attribution_model:
-            model = ctx.attribution_model
 
-        if ctx is not None:
-            # Manual wrap() is active — capture to it; it emits on exit
+        # Uses the enclosing wrap() if there is one, otherwise an auto-context
+        # that emits as soon as this block ends.
+        with auto_context_for_instrumented_call(self._provider):
+            ctx = get_active_context()
+            if ctx is None:
+                return
+            model = self._model if self._model != "unknown" else self._model_hint
+            if ctx.attribution_model:
+                model = ctx.attribution_model
             ctx.capture(
                 model=model,
                 provider=self._provider,
@@ -1153,107 +1156,22 @@ class StreamWrapper:
                 complete=self._complete,
                 error=self._error,
                 error_type=self._error_type,
+                warnings=self._stream_warnings(),
                 cache_read_tokens=self._cache_read_tokens,
                 cache_creation_tokens=self._cache_creation_tokens,
                 accumulated_tik_tokens=self._tik_token_count,
-                content_type_hint=content_type_hint,
+                content_type_hint=self._content_type_hint(),
                 visible_output_chars=self._accumulated_chars,
+                price_mode=self._price_mode,
                 **cap_kwargs,
             )
-            return
-
-        # Instrumented mode (no manual wrap()) — create auto-context at stream completion
-        with auto_context_for_instrumented_call(self._provider):
-            ctx = get_active_context()
-            if ctx is not None:
-                model = self._model
-                if ctx.attribution_model:
-                    model = ctx.attribution_model
-                ctx.capture(
-                    model=model,
-                    provider=self._provider,
-                    usage=self._final_usage,
-                    is_stream=True,
-                    accumulated_chars=self._accumulated_chars,
-                    complete=self._complete,
-                    error=self._error,
-                    error_type=self._error_type,
-                    cache_read_tokens=self._cache_read_tokens,
-                    cache_creation_tokens=self._cache_creation_tokens,
-                    accumulated_tik_tokens=self._tik_token_count,
-                    content_type_hint=content_type_hint,
-                    visible_output_chars=self._accumulated_chars,
-                    **cap_kwargs,
-                )
-        # auto-context exits here → event emitted
-
-    def __enter__(self) -> StreamWrapper:
-        """Support context manager protocol."""
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        """Clean up on context exit."""
-        if exc_type is not None:
-            self._error = True
-            self._error_type = exc_type.__name__
-        self._capture_to_context()
-        close = getattr(self._stream, "close", None)
-        if close:
-            close()
 
 
-class AsyncStreamWrapper(StreamWrapper):
+class AsyncStreamWrapper(AsyncStreamMixin, StreamWrapper):  # type: ignore[misc]
     """Async wrapper for OpenAI streaming responses."""
 
-    def __aiter__(self) -> AsyncStreamWrapper:
-        return self
 
-    async def __anext__(self) -> Any:
-        try:
-            chunk = await self._stream.__anext__()
-            self._process_chunk(chunk)
-            return chunk
-        except StopAsyncIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
-
-    async def __aenter__(self) -> AsyncStreamWrapper:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        if exc_type is not None:
-            self._error = True
-            self._error_type = exc_type.__name__
-        self._capture_to_context()
-
-        close = getattr(self._stream, "close", None)
-        if close:
-            try:
-                if hasattr(close, "__await__"):
-                    await close()
-                else:
-                    close()
-            except Exception:
-                pass
-
-
-class ResponsesStreamWrapper:
+class ResponsesStreamWrapper(BaseStreamWrapper):
     """Wrapper for OpenAI Responses API streaming (``Stream[ResponseStreamEvent]``).
 
     Counts visible output characters without accumulating content and captures
@@ -1267,49 +1185,15 @@ class ResponsesStreamWrapper:
     def __init__(
         self, stream: Any, model_hint: str = "unknown", provider: str = "openai"
     ) -> None:
-        self._stream = stream
+        super().__init__(stream)
         self._provider = provider
         self._model = model_hint if isinstance(model_hint, str) else "unknown"
-        self._accumulated_chars = 0
+        self._price_mode: dict[str, Any] | None = None
         self._final_usage: Usage | None = None
         self._cache_read_tokens: int | None = None
-        self._complete = False
-        self._error = False
-        self._error_type: str | None = None
-        self._captured = False
+        self._cache_creation_tokens: int | None = None
 
-    def __getattr__(self, name: str) -> Any:
-        # Forward unknown attributes to the wrapped stream. The higher-level
-        # ``client.responses.stream()`` entrypoint wraps the object returned by
-        # ``create(stream=True)`` in an SDK ``ResponseStream`` whose __init__
-        # reads ``raw_stream.response`` (and later ``.close()``); without this
-        # forwarding that path would raise AttributeError under instrumentation.
-        # Iteration still flows through our __next__/__anext__, so metering is
-        # preserved. Guard the wrapped-stream slot to avoid recursion before
-        # __init__ has set it.
-        if name == "_stream":
-            raise AttributeError(name)
-        return getattr(self._stream, name)
-
-    def __iter__(self) -> ResponsesStreamWrapper:
-        return self
-
-    def __next__(self) -> Any:
-        try:
-            event = next(self._stream)
-            self._process_event(event)
-            return event
-        except StopIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
-
-    def _process_event(self, event: Any) -> None:
+    def _process_chunk(self, event: Any) -> None:
         # Text deltas (ResponseTextDeltaEvent and friends) expose a str `delta`.
         delta = getattr(event, "delta", None)
         if isinstance(delta, str):
@@ -1321,13 +1205,15 @@ class ResponsesStreamWrapper:
             model = getattr(response, "model", None)
             if model:
                 self._model = model
-            usage, cache_read, _ = extract_responses_usage(response)
+            self._price_mode = _price_mode(response) or self._price_mode
+            usage, cache_read, cache_creation = extract_responses_usage(response)
             if usage is not None:
                 self._final_usage = usage
                 if cache_read is not None:
                     self._cache_read_tokens = cache_read
+                if cache_creation is not None:
+                    self._cache_creation_tokens = cache_creation
 
-    @_fail_open_metering
     def _capture_to_context(self) -> None:
         if self._captured:
             return
@@ -1335,15 +1221,12 @@ class ResponsesStreamWrapper:
 
         from vetch.wrapper import auto_context_for_instrumented_call
 
-        ctx = get_active_context()
-        model = self._model
-        if ctx is not None and ctx.attribution_model:
-            model = ctx.attribution_model
-
-        if ctx is not None:
-            # Manual wrap() is active — capture to it; it emits on exit.
+        with auto_context_for_instrumented_call(self._provider):
+            ctx = get_active_context()
+            if ctx is None:
+                return
             ctx.capture(
-                model=model,
+                model=ctx.attribution_model or self._model,
                 provider=self._provider,
                 usage=self._final_usage,
                 is_stream=True,
@@ -1351,120 +1234,68 @@ class ResponsesStreamWrapper:
                 complete=self._complete,
                 error=self._error,
                 error_type=self._error_type,
+                warnings=self._stream_warnings(),
                 cache_read_tokens=self._cache_read_tokens,
+                cache_creation_tokens=self._cache_creation_tokens,
                 visible_output_chars=self._accumulated_chars,
+                price_mode=self._price_mode,
             )
-            return
-
-        # Instrumented mode — create an auto-context at stream completion.
-        with auto_context_for_instrumented_call(self._provider):
-            ctx = get_active_context()
-            if ctx is not None:
-                model = self._model
-                if ctx.attribution_model:
-                    model = ctx.attribution_model
-                ctx.capture(
-                    model=model,
-                    provider=self._provider,
-                    usage=self._final_usage,
-                    is_stream=True,
-                    accumulated_chars=self._accumulated_chars,
-                    complete=self._complete,
-                    error=self._error,
-                    error_type=self._error_type,
-                    cache_read_tokens=self._cache_read_tokens,
-                    visible_output_chars=self._accumulated_chars,
-                )
-
-    def __enter__(self) -> ResponsesStreamWrapper:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        if exc_type is not None:
-            self._error = True
-            self._error_type = exc_type.__name__
-        self._capture_to_context()
-        close = getattr(self._stream, "close", None)
-        if close:
-            close()
 
 
-class AsyncResponsesStreamWrapper(ResponsesStreamWrapper):
+class AsyncResponsesStreamWrapper(AsyncStreamMixin, ResponsesStreamWrapper):  # type: ignore[misc]
     """Async wrapper for OpenAI Responses API streaming."""
 
-    def __aiter__(self) -> AsyncResponsesStreamWrapper:
-        return self
 
-    async def __anext__(self) -> Any:
-        try:
-            event = await self._stream.__anext__()
-            self._process_event(event)
-            return event
-        except StopAsyncIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
-
-    async def __aenter__(self) -> AsyncResponsesStreamWrapper:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        if exc_type is not None:
-            self._error = True
-            self._error_type = exc_type.__name__
-        self._capture_to_context()
-        close = getattr(self._stream, "close", None)
-        if close:
-            try:
-                if hasattr(close, "__await__"):
-                    await close()
-                else:
-                    close()
-            except Exception:
-                pass
+# Where the SDK defines the methods Vetch records: {module: {class: wrapper class}}.
+_METHOD_WRAPPERS: dict[str, dict[str, Any]] = {
+    "openai.resources.chat.completions": {
+        "Completions": _WeakChatWrapper,
+        "AsyncCompletions": _WeakAsyncChatWrapper,
+    },
+    "openai.resources.embeddings": {
+        "Embeddings": _WeakEmbeddingsWrapper,
+        "AsyncEmbeddings": _WeakAsyncEmbeddingsWrapper,
+    },
+    "openai.resources.responses": {
+        "Responses": _WeakResponsesWrapper,
+        "AsyncResponses": _WeakAsyncResponsesWrapper,
+    },
+}
 
 
-def _restore_instance_method(obj: Any, method_name: str, original: Any) -> None:
-    """Restore a patched instance method to its pre-patch dispatch.
+def _provider_of(client: Any) -> str:
+    """Classify the endpoint a client talks to from its ``base_url``."""
+    base_url = getattr(client, "base_url", None)
+    return _infer_openai_provider(str(base_url) if base_url is not None else None)
 
-    Patching shadows a class method with an instance attribute holding a Vetch
-    wrapper. We store the *unbound function* (``create.__func__``) so the weak
-    registry does not strongly reference the resource object; restoring that via
-    ``setattr`` would leave ``self`` unbound (the next real call would map the
-    first keyword — e.g. ``model=`` — onto ``self`` and break the client). So
-    when the original is a plain function we remove the instance-level shadow and
-    let class-method dispatch resume. Non-function originals (e.g. a test mock
-    assigned before patching) are restored as-is.
 
-    Used for chat completions, embeddings, and responses.
-    """
-    with contextlib.suppress(Exception):
-        if inspect.isfunction(original):
-            try:
-                delattr(obj, method_name)
-            except AttributeError:
-                setattr(obj, method_name, types.MethodType(original, obj))
-        else:
-            setattr(obj, method_name, original)
+def hook_methods(module_name: str, module: Any) -> None:
+    """Hook the resource classes in ``module`` (see ``vetch._instrumentation``)."""
+    for class_name, wrapper_cls in _METHOD_WRAPPERS[module_name].items():
+        for method_name in ("create", "parse"):
+            hook_method(
+                getattr(module, class_name, None),
+                method_name,
+                _metered_call(wrapper_cls, method_name),
+            )
+
+
+def _metered_call(wrapper_cls: Any, method_name: str) -> Any:
+    def metered(resource: Any, original: Any) -> Any:
+        provider = _provider_of(getattr(resource, "_client", None))
+        if issubclass(wrapper_cls, (_WeakResponsesWrapper, _WeakAsyncResponsesWrapper)):
+            originals = HookedOriginal(resource, {method_name: original})
+            return wrapper_cls(resource, originals, method_name, provider=provider)
+        return wrapper_cls(resource, HookedOriginal(resource, original), provider=provider)
+
+    return metered
 
 
 def patch_openai_client(client: Any) -> bool:
     """Patch an OpenAI client instance.
+
+    The fallback for a client whose classes ``hook_methods`` did not find. Methods
+    that are recorded already are left alone.
 
     Thread-safe. Each client's original method is stored separately
     using WeakKeyDictionary, allowing proper cleanup and multi-client support.
@@ -1473,151 +1304,60 @@ def patch_openai_client(client: Any) -> bool:
         client: OpenAI client instance.
 
     Returns:
-        True if patching succeeded, False otherwise.
+        True if the client's calls are recorded, False otherwise.
     """
     try:
-        # 1. Check version compatibility
-        from vetch.compat import get_openai_version
-        v_info = get_openai_version()
-        if v_info.installed and not v_info.tested:
-            logger.warning(
-                f"OpenAI SDK version {v_info.version} is not tested with Vetch. "
-                "Patching may be unstable. Set VETCH_FORCE_PATCH=true to override."
-            )
-            import os
-            if os.environ.get("VETCH_FORCE_PATCH") != "true":
-                return False
-
-        # 2. Check if already patched
-        completions = getattr(client, "chat", None)
-        if completions is None:
-            logger.debug("OpenAI client has no chat attribute — skipping patch")
+        completions = getattr(getattr(client, "chat", None), "completions", None)
+        if getattr(completions, "create", None) is None:
+            logger.debug("OpenAI client has no chat.completions.create method, skipping patch")
             return False
 
-        completions = getattr(completions, "completions", None)
-        if completions is None:
-            logger.debug("OpenAI client has no chat.completions attribute — skipping patch")
-            return False
-
-        create = getattr(completions, "create", None)
-        if create is None:
-            logger.debug("OpenAI client has no chat.completions.create method — skipping patch")
-            return False
-
-        if is_vetch_patched(create):
-            logger.debug("OpenAI client already patched by Vetch")
-            return True
-
-        # Thread-safe: store original per-client before patching
-        with _client_lock:
-            # Double-check inside lock (another thread may have patched)
-            if is_vetch_patched(getattr(completions, "create", None)):
-                return True
-
-            # Store original function (not bound method) to avoid circular reference
-            # Bound methods hold a reference to the object, preventing garbage collection
-            _client_originals[completions] = (
-                create.__func__ if hasattr(create, "__func__") else create
-            )
-
-            # Detect whether this client targets Ollama (OpenAI-compat endpoint)
-            raw_base_url = getattr(client, "base_url", None)
-            inferred_provider = _infer_openai_provider(
-                str(raw_base_url) if raw_base_url is not None else None
-            )
-            if inferred_provider == "ollama":
-                logger.debug(
-                    "vetch: detected Ollama OpenAI-compat endpoint — "
-                    "provider label set to 'ollama'; Ollama calibrations will apply."
-                )
-
-            # Apply patch using weak reference wrapper to avoid GC cycles
-            wrapper: Any
-            if inspect.iscoroutinefunction(create):
-                wrapper = _WeakAsyncChatWrapper(
-                    completions, _client_originals, provider=inferred_provider
-                )
-            else:
-                wrapper = _WeakChatWrapper(
-                    completions, _client_originals, provider=inferred_provider
-                )
-
-            wrapper.vetch_patched = True
-            wrapper._vetch_original = _client_originals[completions]
-            completions.create = wrapper
-
-        # 3. Patch embeddings.create if available
-        embeddings = getattr(client, "embeddings", None)
-        if embeddings:
-            embeddings_create = getattr(embeddings, "create", None)
-            if embeddings_create and not is_vetch_patched(embeddings_create):
-                with _client_lock:
-                    # Double-check inside lock
-                    if not is_vetch_patched(getattr(embeddings, "create", None)):
-                        # Store original function (not bound method) to avoid circular reference
-                        _client_originals[embeddings] = (
-                            embeddings_create.__func__
-                            if hasattr(embeddings_create, "__func__")
-                            else embeddings_create
-                        )
-
-                        # Apply patch using weak reference wrapper to avoid GC cycles
-                        emb_wrapper: Any
-                        if inspect.iscoroutinefunction(embeddings_create):
-                            emb_wrapper = _WeakAsyncEmbeddingsWrapper(
-                                embeddings, _client_originals, provider=inferred_provider
-                            )
-                        else:
-                            emb_wrapper = _WeakEmbeddingsWrapper(
-                                embeddings, _client_originals, provider=inferred_provider
-                            )
-
-                        emb_wrapper.vetch_patched = True
-                        emb_wrapper._vetch_original = _client_originals[embeddings]
-                        embeddings.create = emb_wrapper
-                        logger.debug("OpenAI embeddings endpoint patched successfully")
-
-        # 4. Patch responses.create / responses.parse if available (Responses API).
+        provider = _provider_of(client)
+        _patch_method(completions, "create", _client_originals, "chat", provider)
+        _patch_method(completions, "parse", _parse_originals, "chat", provider)
+        _patch_method(
+            getattr(client, "embeddings", None), "create", _client_originals, "embeddings", provider
+        )
         # `parse` does not route through `create` in the SDK, so both are patched.
         responses = getattr(client, "responses", None)
-        if responses is not None:
-            for method_name in ("create", "parse"):
-                current = getattr(responses, method_name, None)
-                if current is None or is_vetch_patched(current):
-                    continue
-                with _client_lock:
-                    # Double-check inside lock (another thread may have patched)
-                    current = getattr(responses, method_name, None)
-                    if current is None or is_vetch_patched(current):
-                        continue
-                    originals = _responses_originals.setdefault(responses, {})
-                    # Store the unbound function (not the bound method) so the
-                    # weak-keyed registry does not strongly reference `responses`.
-                    originals[method_name] = (
-                        current.__func__ if hasattr(current, "__func__") else current
-                    )
-                    resp_wrapper: Any
-                    if inspect.iscoroutinefunction(current):
-                        resp_wrapper = _WeakAsyncResponsesWrapper(
-                            responses, _responses_originals, method_name,
-                            provider=inferred_provider,
-                        )
-                    else:
-                        resp_wrapper = _WeakResponsesWrapper(
-                            responses, _responses_originals, method_name,
-                            provider=inferred_provider,
-                        )
-                    resp_wrapper.vetch_patched = True
-                    resp_wrapper._vetch_original = originals[method_name]
-                    setattr(responses, method_name, resp_wrapper)
-                    logger.debug("OpenAI responses.%s patched successfully", method_name)
-
-        logger.debug("OpenAI client patched successfully")
+        for method_name in ("create", "parse"):
+            _patch_method(responses, method_name, _responses_originals, "responses", provider)
         return True
 
     except Exception as e:
         logger.warning(f"Failed to patch OpenAI client: {e}")
         return False
+
+
+_CLIENT_WRAPPERS: dict[str, tuple[Any, Any]] = {  # (sync, async)
+    "chat": (_WeakChatWrapper, _WeakAsyncChatWrapper),
+    "embeddings": (_WeakEmbeddingsWrapper, _WeakAsyncEmbeddingsWrapper),
+    "responses": (_WeakResponsesWrapper, _WeakAsyncResponsesWrapper),
+}
+
+
+def _patch_method(
+    resource: Any, method_name: str, originals: Any, kind: str, provider: str
+) -> None:
+    """Shadow one method of one client with its Vetch wrapper, unless it has one."""
+    method = getattr(resource, method_name, None)
+    if method is None or is_metered(method):
+        return
+    with _client_lock:
+        method = getattr(resource, method_name, None)
+        if method is None or is_metered(method):
+            return  # Another thread was first.
+        original = original_of(method)
+        wrapper_cls = _CLIENT_WRAPPERS[kind][1 if is_async_callable(original) else 0]
+        if kind == "responses":
+            originals.setdefault(resource, {})[method_name] = original
+            wrapper = wrapper_cls(resource, originals, method_name, provider=provider)
+        else:
+            originals[resource] = original
+            wrapper = wrapper_cls(resource, originals, provider=provider)
+        wrapper.vetch_patched = True
+        wrapper._vetch_original = original
+        setattr(resource, method_name, wrapper)
 
 
 def unpatch_openai_client(client: Any) -> bool:
@@ -1644,7 +1384,11 @@ def unpatch_openai_client(client: Any) -> bool:
         with _client_lock:
             original = _client_originals.pop(completions, None)
         if original is not None:
-            _restore_instance_method(completions, "create", original)
+            restore_instance_method(completions, "create", original)
+        with _client_lock:
+            parse_original = _parse_originals.pop(completions, None)
+        if parse_original is not None:
+            restore_instance_method(completions, "parse", parse_original)
 
         # Unpatch embeddings if it was patched
         embeddings = getattr(client, "embeddings", None)
@@ -1652,7 +1396,7 @@ def unpatch_openai_client(client: Any) -> bool:
             with _client_lock:
                 embeddings_original = _client_originals.pop(embeddings, None)
             if embeddings_original is not None:
-                _restore_instance_method(embeddings, "create", embeddings_original)
+                restore_instance_method(embeddings, "create", embeddings_original)
 
         # Unpatch responses methods if patched
         responses = getattr(client, "responses", None)
@@ -1661,7 +1405,7 @@ def unpatch_openai_client(client: Any) -> bool:
                 responses_originals = _responses_originals.pop(responses, None)
             if responses_originals:
                 for method_name, original in responses_originals.items():
-                    _restore_instance_method(responses, method_name, original)
+                    restore_instance_method(responses, method_name, original)
 
         logger.debug("OpenAI client unpatched successfully")
         return True
@@ -1669,31 +1413,6 @@ def unpatch_openai_client(client: Any) -> bool:
     except Exception as e:
         logger.warning(f"Failed to unpatch OpenAI client: {e}")
         return False
-
-
-def detect_openai_client() -> Any | None:
-    """Detect if OpenAI SDK is available and get default client.
-
-    Returns:
-        Default OpenAI client if available, None otherwise.
-    """
-    import sys
-    if "openai" not in sys.modules:
-        return None
-
-    try:
-        import openai  # type: ignore[import-not-found]
-
-        # Check for default client (OpenAI >= 1.0 pattern)
-        client = getattr(openai, "_client", None)
-        if client is not None:
-            return client
-
-        # Try to get from module-level resources
-        return getattr(openai, "chat", None)
-
-    except (ImportError, AttributeError):
-        return None
 
 
 # Track if module is instrumented
@@ -1733,53 +1452,23 @@ def instrument_openai_module() -> bool:
             return True
 
         try:
-            import openai
+            # Not an import statement: that could wait for another thread which is
+            # importing openai, and which needs this lock to finish.
+            openai = sys.modules["openai"]
 
-            # Idempotency guard: if __init__ is already a Vetch patch (the module
-            # flag can desync from the actual __init__ across instrument /
-            # uninstrument cycles), do NOT re-wrap it. Re-capturing a patched
-            # __init__ as the "original" is what caused the RecursionError.
-            if getattr(openai.OpenAI.__init__, "_vetch_patched_init", False):
-                _module_instrumented = True
-                return True
-
-            # Store original __init__ for later restoration.
-            _original_openai_init = openai.OpenAI.__init__
-            # Bind the original into the closure via a LOCAL, never the mutable
-            # global, so patched_init always calls the true original even if the
-            # global is later reassigned.
-            _orig_sync_init = _original_openai_init
-
-            def patched_init(self: Any, *args: Any, **kwargs: Any) -> None:
-                _orig_sync_init(self, *args, **kwargs)
-                # Auto-patch this client instance
-                with contextlib.suppress(Exception):
-                    patch_openai_client(self)
-
-            patched_init._vetch_patched_init = True  # type: ignore[attr-defined]
-            openai.OpenAI.__init__ = patched_init  # type: ignore[method-assign]
-
-            # Also patch AsyncOpenAI if available (same guards).
-            if hasattr(openai, "AsyncOpenAI") and not getattr(
-                openai.AsyncOpenAI.__init__, "_vetch_patched_init", False
-            ):
-                _original_async_openai_init = openai.AsyncOpenAI.__init__
-                _orig_async_init = _original_async_openai_init
-
-                def patched_async_init(self: Any, *args: Any, **kwargs: Any) -> None:
-                    _orig_async_init(self, *args, **kwargs)
-                    with contextlib.suppress(Exception):
-                        patch_openai_client(self)
-
-                patched_async_init._vetch_patched_init = True  # type: ignore[attr-defined]
-                openai.AsyncOpenAI.__init__ = patched_async_init  # type: ignore[method-assign]
+            _original_openai_init = patch_init(openai.OpenAI, patch_openai_client)
+            if hasattr(openai, "AsyncOpenAI"):
+                _original_async_openai_init = patch_init(
+                    openai.AsyncOpenAI, patch_openai_client
+                )
 
             _module_instrumented = True
+            warn_if_untested(get_openai_version())
             logger.debug("OpenAI module instrumented")
             return True
 
         except Exception as e:
-            logger.debug(f"Failed to instrument OpenAI module: {e}")
+            report_not_hooked("openai", e)
             return False
 
 
@@ -1802,7 +1491,7 @@ def uninstrument_openai_module() -> bool:
         return True
 
     try:
-        import openai
+        import openai  # type: ignore[import-not-found]
 
         # Atomic: restore all methods under lock, then clear state.
         # Order: restore per-client methods first (so in-flight calls
@@ -1812,12 +1501,16 @@ def uninstrument_openai_module() -> bool:
             # _client_originals holds both chat-completions and embeddings
             # resource objects; both patch ``.create``.
             for resource, original_create in list(_client_originals.items()):
-                _restore_instance_method(resource, "create", original_create)
+                restore_instance_method(resource, "create", original_create)
             _client_originals.clear()
+
+            for resource, original_parse in list(_parse_originals.items()):
+                restore_instance_method(resource, "parse", original_parse)
+            _parse_originals.clear()
 
             for responses, responses_originals in list(_responses_originals.items()):
                 for method_name, original in responses_originals.items():
-                    _restore_instance_method(responses, method_name, original)
+                    restore_instance_method(responses, method_name, original)
             _responses_originals.clear()
 
         # Restore original __init__ (after per-client cleanup)

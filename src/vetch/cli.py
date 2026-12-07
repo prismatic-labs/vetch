@@ -144,6 +144,13 @@ def save_config(config: dict[str, object]) -> None:
     CONFIG_PATH.write_text(json.dumps(config, indent=2))
 
 
+def _format_usd(value: float) -> str:
+    """Dollars with enough digits to see a single call's cost ($0.00045, not $0.00)."""
+    if value == 0 or value >= 0.01:
+        return f"${value:.2f}"
+    return f"${value:.2g}"
+
+
 def estimate(args: argparse.Namespace) -> None:
     """Estimate energy/carbon/cost for a specific model and token counts."""
     from vetch.calculation import calculate_carbon, calculate_cost, calculate_energy
@@ -161,9 +168,10 @@ def estimate(args: argparse.Namespace) -> None:
         energy_wh, grid.intensity_gco2e_kwh, model=args.model
     )
 
-    cost_usd, _, _, _, _, _ = calculate_cost(
+    list_cost, *_, billing_tier = calculate_cost(
         args.input_tokens, args.output_tokens, args.model
     )
+    cost_usd = None if billing_tier == "none" else list_cost
 
     # 3. Output
     if args.format == "json":
@@ -193,12 +201,16 @@ def estimate(args: argparse.Namespace) -> None:
     print(f"Energy:  ~{energy_wh:.2f} Wh ({uncertainty_label})  [Tier {tier}]")
     intensity = grid.intensity_gco2e_kwh
     pue_label = f"PUE {pue:.2f}" if pue_tier == 1 else f"PUE ~{pue:.2f}"
+    carbon_text = "unknown" if carbon_g is None else f"~{carbon_g:.2f}g"
     carbon_line = (
-        f"Carbon:  ~{carbon_g:.2f}g       "
+        f"Carbon:  {carbon_text:<14}"
         f"[{intensity:.0f} gCO2e/kWh, {pue_label}, {grid.signal_quality}]"
     )
     print(carbon_line)
-    print(f"Cost:    ${cost_usd:.2f}       [list pricing]")
+    if cost_usd is None:
+        print("Cost:    unknown     [no list price for this model]")
+    else:
+        print(f"Cost:    {_format_usd(cost_usd)}       [list pricing]")
     print()
     print(f"Energy basis: {basis}")
     print(f"PUE source:   {pue_source}")
@@ -221,15 +233,16 @@ def compare(args: argparse.Namespace) -> None:
             args.input_tokens, args.output_tokens, model
         )
         carbon_g, _, _, _ = calculate_carbon(energy_wh, grid.intensity_gco2e_kwh, model=model)
-        cost_usd, _, _, _, _, _ = calculate_cost(
+        list_cost, *_, billing_tier = calculate_cost(
             args.input_tokens, args.output_tokens, model
         )
         results.append({
             "model": model,
             "energy": energy_wh,
-            "cost": cost_usd,
+            "cost": None if billing_tier == "none" else list_cost,
             "carbon": carbon_g,
-            "known": known
+            "known": known,
+            "tier": tier,
         })
 
     # Sort by energy ascending
@@ -240,17 +253,26 @@ def compare(args: argparse.Namespace) -> None:
         return
 
     # Table output
-    print(f"{'Model':<20} {'Energy (Wh)':<15} {'Cost ($)':<12} {'Carbon (g)':<10}")
-    print("─" * 60)
+    print(f"{'Model':<20} {'Energy (Wh)':<15} {'Tier':<6} {'Cost ($)':<12} {'Carbon (g)':<10}")
+    print("─" * 68)
     for r in results:
         indicator = "" if r["known"] else "*"
         name = r['model'] + indicator
-        print(f"{name:<20} ~{r['energy']:<14.2f} ${r['cost']:<11.2f} ~{r['carbon']:<9.1f}")
+        cost = "unknown" if r["cost"] is None else _format_usd(r["cost"])
+        carbon = "unknown" if r["carbon"] is None else f"~{r['carbon']:.1f}"
+        print(f"{name:<20} ~{r['energy']:<14.2f} {r['tier']:<6} {cost:<12} {carbon:<10}")
 
     region_name = args.region or 'global'
     intensity = grid.intensity_gco2e_kwh
     print(f"\nGrid: {region_name} ({intensity:.0f} gCO2e/kWh, {grid.signal_quality})")
-    print("All estimates are tier 3 (order of magnitude uncertainty).")
+    tiers = {r["tier"] for r in results}
+    if any(t >= 3 for t in tiers) and any(t < 3 for t in tiers):
+        print(
+            "Tiers differ: tier 0-2 figures are measured, tier 3 are order-of-magnitude "
+            "estimates. Do not rank energy across them."
+        )
+    elif tiers == {3}:
+        print("All estimates are tier 3 (order of magnitude uncertainty).")
     if any(not r["known"] for r in results):
         print("* Model not in registry, using conservative fallback.")
     print("Run 'vetch estimate --model <name>' for derivation details.")
@@ -422,6 +444,24 @@ def clean(args: argparse.Namespace) -> None:
         print(f"Failed to clean cache: {e}")
 
 
+def _no_stored_calls() -> str:
+    """What to say when a command that reads local storage finds nothing."""
+    from vetch.storage import get_db_path
+
+    path = get_db_path()
+    if path.exists():
+        return f"No calls in this period in {path}."
+    return (
+        f"No stored calls found at {path}.\n\n"
+        "Local storage is off by default. To keep call metadata on this machine\n"
+        "(never prompts or completions), add this where your app starts:\n\n"
+        "  import vetch\n"
+        "  vetch.instrument()\n"
+        "  vetch.configure_storage()\n\n"
+        "Then run your app, and this command again."
+    )
+
+
 def audit(args: argparse.Namespace) -> None:
     """Generate a stored metadata audit, falling back to current-session advisories."""
     from datetime import datetime, timezone
@@ -462,14 +502,10 @@ def _audit_session(args: argparse.Namespace) -> None:
             print(json.dumps({
                 "total_requests": 0,
                 "advisories": [],
-                "message": "No requests recorded in this session.",
+                "message": _no_stored_calls(),
             }, indent=2))
             return
-        print("No requests recorded in this session.")
-        print("\nTo use the audit feature:")
-        print("  1. Use vetch.wrap() around your LLM calls")
-        print("  2. Run multiple requests")
-        print("  3. Call 'vetch audit' to analyze patterns")
+        print(_no_stored_calls())
         return
 
     # Generate and display advisories
@@ -778,7 +814,7 @@ def calibrate_cuda_cmd(args: argparse.Namespace) -> None:
                 print(_json.dumps([dataclasses.asdict(r) for r in results], indent=2))
             else:
                 print(f"\nBatched calibration complete: {len(results)} concurrency records.")
-                for c, r in zip(concs, results):
+                for c, r in zip(concs, results, strict=False):
                     img = (
                         f"  wh_per_image={r.wh_per_image:.6f}"
                         if r.wh_per_image is not None else ""
@@ -981,21 +1017,8 @@ def report(args: argparse.Namespace) -> None:
         from vetch.storage import configure_storage
         configure_storage()
 
-    if not is_storage_enabled():
-        print("Storage is disabled by default to respect privacy.")
-        print("\nTo enable persistent storage, add to your code:")
-        print("")
-        print("  from vetch.storage import configure_storage")
-        print("  configure_storage(enabled=True)  # Stores to ~/.vetch/usage.db")
-        print("")
-        print("Then re-run your LLM calls to start recording history.")
-        sys.exit(1)
-
-    db_path = get_db_path()
-    if db_path and not db_path.exists():
-        print(f"No data found at {db_path}")
-        print("\nStorage is configured but no events have been recorded yet.")
-        print("Use vetch.wrap() around your LLM calls to start tracking.")
+    if not get_db_path().exists():
+        print(_no_stored_calls())
         sys.exit(1)
 
     # Parse time range
@@ -1033,6 +1056,22 @@ def report(args: argparse.Namespace) -> None:
     print(f"  Energy:        {summary.total_energy_wh:.2f} Wh")
     print(f"  Carbon:        {summary.total_carbon_g:.2f} g CO2e")
     print(f"  Cost:          ${summary.total_cost_usd:.2f}")
+    if summary.unpriced_requests:
+        print(
+            f"                 (excludes {summary.unpriced_requests:,} requests to models "
+            "with no known price)"
+        )
+    if summary.carbon_unknown_requests:
+        print(
+            f"  Carbon excludes {summary.carbon_unknown_requests:,} requests with no "
+            "carbon figure."
+        )
+    lost = sum(summary.lost_events.values())
+    if lost:
+        print(
+            f"  Not saved:     at least {lost:,} calls in this period "
+            "(no total includes them)"
+        )
     print()
 
     # By model
@@ -1090,21 +1129,8 @@ def savings(args: argparse.Namespace) -> None:
         from vetch.storage import configure_storage
         configure_storage()
 
-    if not is_storage_enabled():
-        print("Storage is disabled by default to respect privacy.")
-        print("\nTo enable persistent storage, add to your code:")
-        print("")
-        print("  from vetch.storage import configure_storage")
-        print("  configure_storage(enabled=True)  # Stores to ~/.vetch/usage.db")
-        print("")
-        print("Then re-run your LLM calls to start recording history.")
-        sys.exit(1)
-
-    db_path = get_db_path()
-    if db_path and not db_path.exists():
-        print(f"No data found at {db_path}")
-        print("\nStorage is configured but no events have been recorded yet.")
-        print("Use vetch.wrap() around your LLM calls to start tracking.")
+    if not get_db_path().exists():
+        print(_no_stored_calls())
         sys.exit(1)
 
     days = getattr(args, "days", 30)
@@ -1368,7 +1394,7 @@ def registry_freeze(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vetch", description="Vetch CLI")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
@@ -1749,6 +1775,11 @@ def main() -> None:
         help="Remove a config value"
     )
 
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
 
     if args.command == "estimate":

@@ -35,6 +35,12 @@ def _intervention_tags(ctx: TrackingContext | None, session: Any) -> dict[str, s
     return None
 
 
+def _is_power_of_ten(n: int) -> bool:
+    while n % 10 == 0 and n > 1:
+        n //= 10
+    return n == 1
+
+
 def apply_stall_action(
     kwargs: dict[str, Any],
     ctx: TrackingContext | None,
@@ -85,10 +91,14 @@ def apply_stall_action(
             except Exception:
                 count = 0
 
-        # Export to OTLP if configured — fail-open, never blocks the call
+        blocked_calls = session.record_stall_block() if action == "kill" else 0
+
+        # Export to OTLP if configured. Fail-open: never blocks the call. A loop
+        # that swallows StallDetected comes straight back here, so a killed
+        # session exports the stall once, not once per refused call.
         try:
             from vetch.otel import export_advisory_otlp, is_otlp_configured
-            if is_otlp_configured():
+            if blocked_calls <= 1 and is_otlp_configured():
                 model_name = kwargs.get("model") or (advisory.code if advisory else None)
                 tags = _intervention_tags(ctx, session)
                 export_advisory_otlp(
@@ -116,6 +126,14 @@ def apply_stall_action(
                     )
             except Exception:
                 pass
+            if blocked_calls >= 10 and _is_power_of_ten(blocked_calls):
+                logger.error(
+                    "STALL-001: %d calls refused since this session was stopped. "
+                    "Something is catching StallDetected and retrying, usually a bare "
+                    "`except Exception`. Re-raise vetch.VetchInterrupt before it, or "
+                    "break on it, so that the loop ends.",
+                    blocked_calls,
+                )
             raise StallDetected(
                 f"Agentic stall detected. {count} of recent calls produced "
                 f"low output, ~${wasted:.2f} wasted. Stopping the loop. "
@@ -123,6 +141,7 @@ def apply_stall_action(
                 wasted_cost_usd=wasted or 0.0,
                 request_count=count,
                 fallback_model=fallback_model,
+                blocked_calls=blocked_calls,
             )
 
         if action == "warn":

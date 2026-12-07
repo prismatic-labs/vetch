@@ -23,45 +23,14 @@ import logging
 from collections import deque
 from typing import TYPE_CHECKING, Any, Protocol
 
+from vetch._instrumentation import CallCounter, counter_for_run
 from vetch.integrations._langchain_base import (
     BaseCallbackHandlerFallback,
     resolve_callback_handler_base,
 )
-from vetch.schema import CapabilityRef
+from vetch.schema import CapabilityRef, is_carbon_unknown, is_unpriced
 
 logger = logging.getLogger(__name__)
-
-_dual_path_warning_shown = False
-
-_PROVIDER_PATCH_MODULES = (
-    "vetch.providers.openai",
-    "vetch.providers.anthropic",
-    "vetch.providers.genai",
-    "vetch.providers.vertexai",
-)
-
-
-def _warn_if_double_instrumentation() -> None:
-    """Warn once when both LangChain callbacks and ``instrument()`` are active."""
-    global _dual_path_warning_shown
-    if _dual_path_warning_shown:
-        return
-    import importlib
-
-    for provider_mod in _PROVIDER_PATCH_MODULES:
-        try:
-            mod = importlib.import_module(provider_mod)
-            if getattr(mod, "_module_instrumented", False):
-                _dual_path_warning_shown = True
-                logger.warning(
-                    "VetchCallbackHandler is active while vetch.instrument() has patched "
-                    "an SDK module. Use the LangChain callback OR instrument() for a given "
-                    "provider, not both — otherwise each LLM call may emit duplicate events."
-                )
-                return
-        except Exception:
-            continue
-
 
 if TYPE_CHECKING:
     _CallbackHandlerBase = BaseCallbackHandlerFallback
@@ -82,6 +51,11 @@ class VetchCallbackHandler(_CallbackHandlerBase):
     Integrates with LangChain's callback system to automatically track
     all LLM calls in chains, agents, and LCEL pipelines.
 
+    With ``vetch.instrument()``, or inside ``vetch.wrap()``, Vetch already records
+    calls to the OpenAI, Anthropic and Google SDKs. The handler then leaves those
+    calls alone, so each call gets one event, and its totals cover only the calls
+    it recorded itself.
+
     Note:
         This handler wraps an already-completed LLM call, so ``latency_ms`` on
         events it emits reflects the wrap block (~0 ms), not the real LLM call.
@@ -93,6 +67,10 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         total_carbon_g: Cumulative carbon across all LLM calls (gCO2e)
         call_count: Number of LLM calls tracked
     """
+
+    # In async runs LangChain would call a sync handler in a copy of the context,
+    # where the call counter set at the start of a run is invisible to the call.
+    run_inline = True
 
     def __init__(
         self,
@@ -115,6 +93,9 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         self.total_cost: float = 0.0
         self.total_energy_wh: float = 0.0
         self.total_carbon_g: float = 0.0
+        # Calls the cost or carbon total leaves out because the figure is unknown.
+        self.unpriced_calls: int = 0
+        self.carbon_unknown_calls: int = 0
         self.total_water_l: float | None = None
         self.water_attributed_calls: int = 0
         self.water_unattributed_calls: int = 0
@@ -126,6 +107,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         self.events: deque[dict[str, Any]] = deque(maxlen=1000)  # Bounded to prevent OOM
         self._pending_tools_by_run: dict[str, list[CapabilityRef]] = {}
         self._pending_schema_tokens_by_run: dict[str, dict[str, int]] = {}
+        # Per run: the call counter and its value when the run started.
+        self._recorded_at_start: dict[str, tuple[CallCounter, int]] = {}
 
         # Try to import vetch (fail gracefully if not installed)
         try:
@@ -133,7 +116,6 @@ class VetchCallbackHandler(_CallbackHandlerBase):
 
             self._wrap = wrap
             self._vetch_available = True
-            _warn_if_double_instrumentation()
         except ImportError:
             logger.warning("Vetch not installed. VetchCallbackHandler will not track metrics.")
             self._vetch_available = False
@@ -143,6 +125,9 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         run_id = kwargs.get("run_id")
         if run_id is None:
             return
+        counter = counter_for_run()
+        counter.open_runs += 1
+        self._recorded_at_start[str(run_id)] = (counter, counter.calls)
         try:
             from vetch.capabilities import extract_langchain_tools_offered
 
@@ -185,6 +170,15 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         """Capture tools bound for legacy LLM calls before the response arrives."""
         self._stash_tools_offered(**kwargs)
 
+    def _finish_run(self, **kwargs: Any) -> bool:
+        """Close a run. True if Vetch recorded its SDK call itself."""
+        started = self._recorded_at_start.pop(str(kwargs.get("run_id")), None)
+        if started is None:
+            return False
+        counter, calls_at_start = started
+        counter.open_runs -= 1
+        return counter.calls > calls_at_start
+
     @staticmethod
     def _um_get(um: Any, key: str) -> int:
         """Read a usage_metadata field whether it is a dict or an object.
@@ -196,6 +190,28 @@ class VetchCallbackHandler(_CallbackHandlerBase):
             return int(val or 0)
         except Exception:
             return 0
+
+    def _cache_counts(self, response: _LLMResultLike) -> tuple[int, int]:
+        """Cached prompt tokens (read, written), summed over the generations.
+
+        LangChain's ``input_tokens`` already includes both, for every provider.
+        """
+        read = written = 0
+        for gen_list in response.generations:
+            for gen in gen_list:
+                um = getattr(getattr(gen, "message", None), "usage_metadata", None)
+                getter = getattr(um, "get", None)
+                details = (
+                    getter("input_token_details") if callable(getter) else None
+                ) or getattr(um, "input_token_details", None)
+                if details:
+                    read += self._um_get(details, "cache_read")
+                    written += self._um_get(details, "cache_creation")
+        if not read:
+            llm_output = response.llm_output or {}
+            details = (llm_output.get("token_usage") or {}).get("prompt_tokens_details") or {}
+            read = self._um_get(details, "cached_tokens")
+        return read, written
 
     def _extract_usage_and_model(
         self, response: _LLMResultLike
@@ -256,6 +272,13 @@ class VetchCallbackHandler(_CallbackHandlerBase):
             if not response.generations:
                 return
 
+            # With vetch.instrument() or inside vetch.wrap(), Vetch has recorded
+            # the SDK call already, with its full usage. A second event would
+            # count the call twice.
+            if self._finish_run(**kwargs):
+                self._pop_pending_tools(**kwargs)
+                return
+
             extracted = self._extract_usage_and_model(response)
             if extracted is None:
                 logger.debug("No token usage in LangChain response, skipping Vetch tracking")
@@ -286,7 +309,11 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                         elif "gemini" in ml:
                             provider = "google_genai"
 
-                    # Build usage dict
+                    # Cached prompt tokens are cheaper. Vetch counts Anthropic's
+                    # apart from the input, as the Anthropic API does.
+                    cache_read, cache_written = self._cache_counts(response)
+                    if provider == "anthropic":
+                        in_tok = max(0, in_tok - cache_read - cache_written)
                     usage: dict[str, Any] = {
                         "text": {
                             "input_tokens": in_tok,
@@ -300,6 +327,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                         model=model or "unknown",
                         provider=provider,
                         usage=usage,  # type: ignore[arg-type]
+                        cache_read_tokens=cache_read or None,
+                        cache_creation_tokens=cache_written or None,
                         is_stream=False,
                         complete=True,
                         tools_offered=tools_offered,
@@ -313,6 +342,10 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                 self.total_cost += ctx.event.get("estimated_cost_usd", 0) or 0
                 self.total_energy_wh += ctx.event.get("estimated_energy_wh", 0) or 0
                 self.total_carbon_g += ctx.event.get("estimated_carbon_g", 0) or 0
+                if is_unpriced(ctx.event):
+                    self.unpriced_calls += 1
+                if is_carbon_unknown(ctx.event):
+                    self.carbon_unknown_calls += 1
                 water_l = ctx.event.get("estimated_water_l")
                 if water_l is None:
                     self.water_unattributed_calls += 1
@@ -352,6 +385,7 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         # on_llm_end never fires (errored / cancelled runs).
         try:
             self._pop_pending_tools(**kwargs)
+            self._finish_run(**kwargs)
         except Exception:
             logger.debug("LangChain pending-tools cleanup failed", exc_info=True)
         # Log error but don't block
@@ -380,6 +414,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         self.total_cost = 0.0
         self.total_energy_wh = 0.0
         self.total_carbon_g = 0.0
+        self.unpriced_calls = 0
+        self.carbon_unknown_calls = 0
         self.total_water_l = None
         self.water_attributed_calls = 0
         self.water_unattributed_calls = 0
@@ -389,6 +425,7 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         self.events = deque(maxlen=1000)
         self._pending_tools_by_run.clear()
         self._pending_schema_tokens_by_run.clear()
+        self._recorded_at_start.clear()
 
     def get_summary(self) -> dict[str, Any]:
         """Get summary of aggregated metrics.
@@ -400,6 +437,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
             "total_cost_usd": self.total_cost,
             "total_energy_wh": self.total_energy_wh,
             "total_carbon_g": self.total_carbon_g,
+            "unpriced_calls": self.unpriced_calls,
+            "carbon_unknown_calls": self.carbon_unknown_calls,
             "total_water_l": self.total_water_l,
             "water_attributed_calls": self.water_attributed_calls,
             "water_unattributed_calls": self.water_unattributed_calls,
@@ -408,7 +447,12 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                 self.water_totals_l_by_definition
             ),
             "call_count": self.call_count,
-            "avg_cost_per_call": self.total_cost / self.call_count if self.call_count > 0 else 0,
+            # Over the calls with a known price, which are the ones in total_cost.
+            "avg_cost_per_call": (
+                self.total_cost / (self.call_count - self.unpriced_calls)
+                if self.call_count > self.unpriced_calls
+                else 0
+            ),
             "avg_energy_per_call": (
                 self.total_energy_wh / self.call_count if self.call_count > 0 else 0
             ),

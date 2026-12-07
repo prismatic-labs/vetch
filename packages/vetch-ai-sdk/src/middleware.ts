@@ -1,16 +1,26 @@
 import { wrapLanguageModel } from "ai";
-import type {
-  LanguageModelV3,
-  LanguageModelV3Middleware,
-  LanguageModelV3StreamPart,
-} from "@ai-sdk/provider";
+import type { LanguageModelMiddleware } from "ai";
 
 import { createIsolatedVetchSession, createVetchSession } from "./advisories.js";
 import { isVetchDisabledFromEnv } from "./env.js";
 import { noopEmitter } from "./emitter.js";
 import { createStreamObservation, createVetchEvent, observeStreamPart } from "./event.js";
 import { releaseEasterEggs } from "./release-easter-eggs.js";
-import type { VetchEvent, VetchLanguageModel, VetchOptions, VetchSession } from "./types.js";
+import type {
+  VetchEvent,
+  VetchLanguageModel,
+  VetchOptions,
+  VetchSession,
+  VetchWrappedModel,
+} from "./types.js";
+
+// Types come from the installed `ai` package, so the same build fits AI SDK 6
+// (LanguageModelV3) and AI SDK 7 (LanguageModelV4, which also accepts v3 middleware).
+type StreamPart =
+  Awaited<ReturnType<NonNullable<LanguageModelMiddleware["wrapStream"]>>>["stream"] extends
+    ReadableStream<infer Part>
+    ? Part
+    : never;
 
 interface InternalOptions extends VetchOptions {
   modelHint?: unknown;
@@ -19,9 +29,10 @@ interface InternalOptions extends VetchOptions {
 export function withVetch<TModel extends VetchLanguageModel>(
   model: TModel,
   options: VetchOptions = {},
-): LanguageModelV3 {
+): VetchWrappedModel {
   if (isVetchDisabled(options)) {
-    return model;
+    // generateText and streamText accept every model version, so the model is usable unwrapped.
+    return model as unknown as VetchWrappedModel;
   }
   return wrapLanguageModel({
     model,
@@ -29,7 +40,7 @@ export function withVetch<TModel extends VetchLanguageModel>(
   });
 }
 
-export function createVetchMiddleware(options: InternalOptions = {}): LanguageModelV3Middleware {
+export function createVetchMiddleware(options: InternalOptions = {}): LanguageModelMiddleware {
   if (isVetchDisabled(options)) {
     return {
       specificationVersion: "v3",
@@ -112,8 +123,8 @@ export function createVetchMiddleware(options: InternalOptions = {}): LanguageMo
         };
         const transformer = {
           transform(
-            part: LanguageModelV3StreamPart,
-            controller: TransformStreamDefaultController<LanguageModelV3StreamPart>,
+            part: StreamPart,
+            controller: TransformStreamDefaultController<StreamPart>,
           ) {
             observeStreamPart(part, observation);
             controller.enqueue(part);
@@ -126,8 +137,8 @@ export function createVetchMiddleware(options: InternalOptions = {}): LanguageMo
           },
         };
         const observedStream = stream.pipeThrough(
-          new TransformStream<LanguageModelV3StreamPart, LanguageModelV3StreamPart>(
-            transformer as Transformer<LanguageModelV3StreamPart, LanguageModelV3StreamPart>,
+          new TransformStream<StreamPart, StreamPart>(
+            transformer as Transformer<StreamPart, StreamPart>,
           ),
         );
         return { ...rest, stream: observedStream };

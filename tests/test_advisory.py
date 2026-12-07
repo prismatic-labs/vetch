@@ -8,6 +8,8 @@ These tests verify:
 
 from __future__ import annotations
 
+import pytest
+
 from vetch.advisory import (
     Advisory,
     format_advisories,
@@ -358,14 +360,15 @@ class TestStallDetection:
         # 15 calls * $0.50 = $7.50 wasted (all in window, all stalled)
         assert stall[0].potential_savings_usd == 7.5
 
-    def test_stall_description_mentions_similarity(self) -> None:
-        """STALL-001 description mentions input similarity %."""
+    def test_stall_description_mentions_repeated_input_length(self) -> None:
+        """STALL-001 description gives the share of calls with the same input length."""
         stats = self._make_stalled_stats(num_calls=15, output_tokens=0)
         advisories = generate_advisories(stats)
 
         stall = [a for a in advisories if a.code == "STALL-001"]
         assert len(stall) == 1
-        assert "similarity" in stall[0].description.lower()
+        assert "same input length" in stall[0].description.lower()
+        assert "similarity" not in stall[0].description.lower()
 
 
 class TestZombieDetection:
@@ -379,7 +382,7 @@ class TestZombieDetection:
         stats = SessionStats()
         outputs = output_tokens or [100, 102, 99, 101, 100, 98]
         inputs = input_tokens or [500] * len(outputs)
-        for in_tok, out_tok in zip(inputs, outputs):
+        for in_tok, out_tok in zip(inputs, outputs, strict=False):
             stats.update({
                 "model": "gpt-4o",
                 "usage": {
@@ -400,6 +403,32 @@ class TestZombieDetection:
         assert zombie[0].title == "Post-completion drift detected"
         assert "normal-length outputs" in zombie[0].description
         assert zombie[0].request_count == 6
+
+    def test_repeated_input_length_and_its_old_name_are_one_value(self) -> None:
+        # 5 of 6 calls share an input length.
+        summary = self._make_zombie_stats(input_tokens=[500] * 5 + [700]).summary()
+        assert summary["recent_repeated_input_length"] == pytest.approx(5 / 6, abs=1e-4)
+        assert summary["recent_input_similarity"] == summary["recent_repeated_input_length"]
+        zombie = next(
+            a for a in generate_advisories(self._make_zombie_stats()) if a.code == "ZOMBIE-001"
+        )
+        assert "same input length" in zombie.description
+
+    def test_old_threshold_name_still_works_and_the_new_one_wins(self) -> None:
+        # 5 of 6 calls share an input length: 0.83, under a 0.9 trigger.
+        inputs = [500] * 5 + [700]
+        set_advisory_thresholds({"ZOMBIE-001": {"input_similarity": 0.9}})
+        assert not any(
+            a.code == "ZOMBIE-001"
+            for a in generate_advisories(self._make_zombie_stats(input_tokens=inputs))
+        )
+        set_advisory_thresholds(
+            {"ZOMBIE-001": {"input_similarity": 0.9, "repeated_input_length": 0.8}}
+        )
+        assert any(
+            a.code == "ZOMBIE-001"
+            for a in generate_advisories(self._make_zombie_stats(input_tokens=inputs))
+        )
 
     def test_zombie_does_not_trigger_on_varied_output_lengths(self) -> None:
         stats = self._make_zombie_stats(output_tokens=[50, 150, 260, 40, 350, 90])

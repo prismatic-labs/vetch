@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
 from vetch.advisory import Advisory, generate_advisories, get_advisory_spec
 from vetch.config import get_advisory_threshold
+from vetch.schema import is_carbon_unknown
 from vetch.stats import SessionStats
 from vetch.storage import UsageSummary, query_daily_usage, query_events, query_usage
 
@@ -53,6 +54,11 @@ class AuditDataQuality:
     providers: list[str]
     methodology_versions: list[str]
     warnings: list[str]
+    # Events with tokens but no carbon figure; the carbon total leaves them out.
+    carbon_unknown_events: int = 0
+    # Events Vetch saw but could not save in this window, by reason. No total
+    # includes them, and losses from a killed process are not counted at all.
+    unsaved_events: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -146,9 +152,22 @@ def build_audit_report(
     )
     data_quality = _data_quality(events)
     if use_aggregates:
+        data_quality.carbon_unknown_events = aggregate_summary.carbon_unknown_requests
         data_quality.warnings.append(
             "Executive totals use daily aggregates because some raw events are "
             "unavailable or compacted; findings are limited to retained raw events."
+        )
+    if data_quality.carbon_unknown_events:
+        data_quality.warnings.append(
+            f"{data_quality.carbon_unknown_events:,} events have no carbon figure; "
+            "the carbon total leaves them out."
+        )
+    data_quality.unsaved_events = dict(aggregate_summary.lost_events)
+    unsaved = sum(data_quality.unsaved_events.values())
+    if unsaved:
+        data_quality.warnings.append(
+            f"At least {unsaved:,} calls in this window were never saved "
+            f"({_describe_losses(data_quality.unsaved_events)}); no total includes them."
         )
     breakdowns = (
         _build_breakdowns_from_usage_summary(aggregate_summary, tag_keys)
@@ -621,6 +640,9 @@ def _resolve_pricing_model(
 
 
 def _weighted_model_price(entry: dict[str, Any]) -> float | None:
+    from vetch.calculation import effective_price
+
+    entry = effective_price(entry)
     try:
         rate_in = float(entry["usd_per_1k_input"])
         rate_out = float(entry["usd_per_1k_output"])
@@ -847,10 +869,25 @@ def _add_event_to_summary(summary: dict[str, float], event: dict[str, Any]) -> N
     summary["carbon_g"] += float(event.get("estimated_carbon_g") or 0)
 
 
+_LOSS_LABELS = {
+    "queue_full": "storage queue full",
+    "enqueue_error": "could not be queued",
+    "write_error": "database write failed",
+}
+
+
+def _describe_losses(losses: dict[str, int]) -> str:
+    return ", ".join(
+        f"{_LOSS_LABELS.get(reason, reason)}: {count:,}"
+        for reason, count in sorted(losses.items())
+    )
+
+
 def _data_quality(events: list[dict[str, Any]]) -> AuditDataQuality:
     total = len(events)
     tagged = sum(1 for event in events if event.get("tags"))
     costed = sum(1 for event in events if event.get("estimated_cost_usd") is not None)
+    carbon_unknown = sum(1 for event in events if is_carbon_unknown(event))
     models = sorted({str(event.get("model")) for event in events if event.get("model")})
     providers = sorted({
         str(event.get("provider")) for event in events if event.get("provider")
@@ -886,6 +923,7 @@ def _data_quality(events: list[dict[str, Any]]) -> AuditDataQuality:
         providers=providers,
         methodology_versions=methodology_versions,
         warnings=warnings,
+        carbon_unknown_events=carbon_unknown,
     )
 
 
@@ -1012,6 +1050,7 @@ def _format_text(report: AuditReport) -> str:
         f"Costed events: {report.data_quality.costed_events:,}/"
         f"{report.data_quality.total_events:,} "
         f"({report.data_quality.costed_fraction:.0%})",
+        f"Events without a carbon figure: {report.data_quality.carbon_unknown_events:,}",
         "Methodology versions: "
         f"{', '.join(report.data_quality.methodology_versions) or 'not recorded'}",
     ]
@@ -1094,6 +1133,7 @@ def _format_markdown(report: AuditReport) -> str:
         f"- Costed events: {report.data_quality.costed_events:,}/"
         f"{report.data_quality.total_events:,} "
         f"({report.data_quality.costed_fraction:.0%})",
+        f"- Events without a carbon figure: {report.data_quality.carbon_unknown_events:,}",
         f"- Models: {', '.join(report.data_quality.models) or 'not available'}",
         f"- Providers: {', '.join(report.data_quality.providers) or 'not available'}",
         "- Methodology versions: "

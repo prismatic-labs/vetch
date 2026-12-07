@@ -58,7 +58,7 @@ try:
     from importlib.metadata import version as _pkg_version
     __version__ = _pkg_version("vetch")
 except _PNFError:
-    __version__ = "0.12.0"  # fallback when running from source; keep in sync with pyproject.toml
+    __version__ = "0.13.1"  # fallback when running from source; keep in sync with pyproject.toml
 __all__ = [
     "wrap",
     "awrap",
@@ -74,6 +74,7 @@ __all__ = [
     "set_tag_allowlist",
     "set_redacted_tags",
     "configure_storage",
+    "flush_storage",
     "query_usage",
     "__version__",
     "get_session_stats",
@@ -276,12 +277,10 @@ def instrument(
     Call once at application startup to automatically track all LLM calls
     without needing to use the `wrap()` context manager.
 
-    This is useful for frameworks like LangChain or LlamaIndex, but only when
-    the framework constructs a supported raw SDK client (at a tested version)
-    *after* ``instrument()`` runs. ``instrument()`` patches SDK clients at
-    construction time and can only patch modules already imported (the
-    ``sys.modules`` gate); an SDK imported afterwards is silently not
-    instrumented. Import order matters — see :func:`instrumentation_status`.
+    The order does not matter: clients that already exist are covered, and an SDK
+    imported later is hooked when it is imported. Frameworks such as LangChain are
+    covered when they call a supported SDK. Calls that bypass the SDKs (raw HTTP)
+    are not; see :func:`record_usage`.
 
     Args:
         region: Default grid region for carbon calculation.
@@ -295,7 +294,8 @@ def instrument(
             calls (e.g. "self-hosted" to pin a whole deployment).
 
     Returns:
-        True if any clients were instrumented, False otherwise.
+        True if a supported SDK is installed, False if none is or Vetch is
+        disabled. :func:`instrumentation_status` has the details per SDK.
 
     Example::
 
@@ -314,9 +314,6 @@ def instrument(
         - Works with OpenAI, Anthropic, Vertex AI, and Google GenAI SDKs
         - Safe to call multiple times (idempotent)
         - Thread-safe for concurrent initialization
-        - Import order matters: an SDK imported *after* ``instrument()`` runs is
-          not patched. Import your SDKs first, or call ``instrument()`` again
-          afterwards, and check :func:`instrumentation_status` for coverage.
         - Set VETCH_DISABLED=true or VETCH_ENABLED=false to disable
     """
     global _instrumented, _default_region, _default_tags, _default_energy_override
@@ -347,19 +344,23 @@ def instrument(
         if provider_hint is not None:
             _default_provider_hint = provider_hint
 
-        if _instrumented:
-            return True
+        import importlib.util
 
+        from vetch._instrumentation import activate
+
+        def _is_installed(module_name: str) -> bool:
+            try:
+                return importlib.util.find_spec(module_name) is not None
+            except (ImportError, ValueError):
+                return False
+
+        # From here on, hooked methods record, and so does an SDK that another
+        # thread is importing right now.
+        _instrumented = _instrumented or any(
+            _is_installed(module_name) for module_name, _ in _INSTRUMENTATION_PROVIDERS.values()
+        )
+        activate()
         instrumented_any = False
-
-        # Snapshot which SDKs the user imported before this call. instrument()
-        # only patches already-imported modules, and the version-range check
-        # below imports SDKs to read their versions, so capture this first.
-        import sys as _sys
-
-        _imported_at_entry = {
-            _n: (_m in _sys.modules) for _n, (_m, _pm) in _INSTRUMENTATION_PROVIDERS.items()
-        }
 
         # Try to instrument OpenAI
         try:
@@ -439,50 +440,8 @@ def instrument(
 
             logging.getLogger("vetch").debug(f"Failed to instrument Ollama: {e}")
 
-        # Warn if any installed SDKs are outside tested version ranges
-        try:
-            import logging as _logging
-
-            from vetch.compat import get_all_sdk_versions
-
-            _vetch_log = _logging.getLogger("vetch")
-            for _sdk_name, _sdk_info in get_all_sdk_versions().items():
-                if _sdk_info.installed and not _sdk_info.tested:
-                    _vetch_log.warning(
-                        f"vetch: {_sdk_name} {_sdk_info.version} is outside the tested "
-                        f"version range. Instrumentation may behave unexpectedly."
-                    )
-        except Exception:
-            pass
-
-        # Warn about installed-but-not-imported SDKs (snapshot taken at entry).
-        # instrument() can only patch modules already imported (the sys.modules
-        # gate), so an SDK present but imported later is silently NOT
-        # instrumented.
-        try:
-            import importlib.util as _ilu
-            import logging as _logging
-
-            _vetch_log = _logging.getLogger("vetch")
-            for _name, (_imp_mod, _pm) in _INSTRUMENTATION_PROVIDERS.items():
-                if _imported_at_entry.get(_name):
-                    continue
-                try:
-                    _installed = _ilu.find_spec(_imp_mod) is not None
-                except (ImportError, ModuleNotFoundError, ValueError):
-                    _installed = False
-                if _installed:
-                    _vetch_log.warning(
-                        "vetch: %s is installed but was not imported before "
-                        "vetch.instrument(); it is NOT instrumented. Import it "
-                        "first, or call vetch.instrument() again after importing.",
-                        _name,
-                    )
-        except Exception:
-            pass
-
-        _instrumented = instrumented_any
-        return instrumented_any
+        _instrumented = _instrumented or instrumented_any
+        return _instrumented
 
 
 def uninstrument() -> bool:
@@ -508,10 +467,17 @@ def uninstrument() -> bool:
         - Safe to call multiple times (idempotent)
         - Clears all per-client/model patches
         - Resets module instrumentation state
+        - Also removes the hooks a ``wrap()`` block installs, which stay in
+          place after the block ends (passive outside a Vetch scope)
     """
     global _instrumented
 
     if not _instrumented:
+        # wrap() installs the same method hooks, import hook and thread-pool
+        # wrapper without instrument(); take those off too.
+        from vetch._instrumentation import deactivate
+
+        deactivate()
         return True
 
     uninstrumented_all = True
@@ -598,6 +564,9 @@ def uninstrument() -> bool:
         logging.getLogger("vetch").debug(f"Failed to uninstrument Ollama: {e}")
         uninstrumented_all = False
 
+    from vetch._instrumentation import deactivate
+
+    deactivate()
     _instrumented = False
     return uninstrumented_all
 
@@ -622,16 +591,13 @@ def instrumentation_status() -> dict[str, dict[str, object]]:
 
     - ``installed``: the SDK is importable (``importlib.util.find_spec``)
     - ``imported``: the SDK module is already in ``sys.modules``
-    - ``instrumented``: Vetch has patched the SDK **module** (constructor /
-      factory hooks). This does not guarantee every client instance is wrapped —
-      use :func:`is_client_instrumented` on a specific client when verifying
-      instance-level coverage.
+    - ``instrumented``: Vetch has hooked the SDK **module**. To verify one
+      client, use :func:`is_client_instrumented`.
     - ``version``: detected SDK distribution version, or ``None``
     - ``tested``: the version is within Vetch's tested range (when defined)
 
-    ``instrument()`` only patches an SDK imported before it ran, so
-    ``installed and not imported`` marks a provider that is present but was not
-    instrumented (import it before calling ``instrument()``).
+    After ``instrument()``, an SDK that is installed but not imported yet shows
+    ``instrumented: False`` until it is imported. It is hooked at that moment.
     """
     import importlib
     import importlib.util
@@ -680,33 +646,29 @@ def instrumentation_status() -> dict[str, dict[str, object]]:
 
 
 def is_client_instrumented(client: object) -> bool:
-    """Return whether a concrete SDK client instance is Vetch-wrapped.
+    """Return whether calls through a concrete SDK client are being recorded.
 
-    Unlike :func:`instrumentation_status` (module-level patch flags), this
-    probes the client object for Vetch wrappers on common call paths.
+    Unlike :func:`instrumentation_status` (module-level flags), this probes the
+    client object on common call paths. It is about ``instrument()``: a ``wrap()``
+    block records the calls inside it either way.
     """
+    from vetch._instrumentation import is_metered
     from vetch.proxy import is_vetch_patched
 
-    if getattr(client, "vetch_patched", False) is True:
+    if is_vetch_patched(client):
         return True
-    messages = getattr(client, "messages", None)
-    if messages is not None and is_vetch_patched(getattr(messages, "create", None)):
-        return True
-    chat = getattr(client, "chat", None)
-    if chat is not None:
-        completions = getattr(chat, "completions", None)
-        if completions is not None and is_vetch_patched(getattr(completions, "create", None)):
-            return True
-    responses = getattr(client, "responses", None)
-    if responses is not None:
-        if is_vetch_patched(getattr(responses, "create", None)) or is_vetch_patched(
-            getattr(responses, "parse", None)
-        ):
-            return True
-    models = getattr(client, "models", None)
-    if models is not None:
-        generate = getattr(models, "generate_content", None)
-        if generate is not None and is_vetch_patched(generate):
+    for path in (
+        ("messages", "create"),
+        ("chat", "completions", "create"),
+        ("responses", "create"),
+        ("responses", "parse"),
+        ("models", "generate_content"),
+        ("generate_content",),
+    ):
+        method: object = client
+        for attribute in path:
+            method = getattr(method, attribute, None)
+        if is_metered(method):
             return True
     return False
 
@@ -894,6 +856,10 @@ def __getattr__(name: str) -> object:
         from vetch.storage import query_usage
 
         return query_usage
+    if name == "flush_storage":
+        from vetch.storage import flush_storage
+
+        return flush_storage
     # v0.1.5: Budget alerts
     if name == "set_budget":
         from vetch.budget import set_budget

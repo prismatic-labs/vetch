@@ -23,6 +23,7 @@ except ImportError as exc:
         "Install it with: pip install vetch[mcp]"
     ) from exc
 
+from vetch import __version__
 from vetch.mcp.resources import (
     get_config,
     get_energy_data,
@@ -41,7 +42,7 @@ from vetch.mcp.tools import (
     vetch_status,
 )
 
-app = Server("vetch")
+app = Server("vetch", version=__version__)
 
 
 # ── Tools ──────────────────────────────────────────────────────────────────
@@ -332,7 +333,9 @@ async def handle_list_resources() -> list[Resource]:
 
 
 @app.read_resource()  # type: ignore[untyped-decorator]
-async def handle_read_resource(uri: str) -> str:
+async def handle_read_resource(uri: Any) -> str:
+    # The MCP SDK passes a pydantic AnyUrl, which has no string methods.
+    uri = str(uri)
     if uri == "vetch://registry/models":
         return json.dumps(list_models(), indent=2)
     elif uri.startswith("vetch://registry/energy/"):

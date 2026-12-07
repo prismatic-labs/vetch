@@ -368,3 +368,24 @@ class TestIntegrationSecurityRegression:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "sk-proj-" + "Ab1_" * 10 + "-" + "Cd2-" * 8 + "T3BlbkFJ" + "x" * 20,
+        "sk-svcacct-" + "Ab1_" * 6 + "-" + "Cd2" * 10,
+        "sk-ant-api03-" + "Ab1-" * 6 + "_" + "Cd2" * 12 + "-AA",
+        "AIzaSy" + "Ab1_" * 8 + "Z",
+        "xai-" + "Ab1" * 20,
+        "gsk_" + "Ab1" * 18,
+    ],
+    ids=["openai-project", "openai-service", "anthropic", "google", "xai", "groq"],
+)
+def test_current_key_formats_are_redacted(key: str) -> None:
+    from vetch._security import sanitize_exception_message, sanitize_for_url
+
+    for sanitize in (sanitize_exception_message, sanitize_for_url):
+        out = sanitize(f"401: invalid key {key} for this project")
+        # No run of the key long enough to be useful survives.
+        assert not any(key[i : i + 12] in out for i in range(len(key) - 12)), out

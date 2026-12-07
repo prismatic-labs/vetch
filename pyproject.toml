@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vetch"
-version = "0.12.0"
+version = "0.13.1"
 description = "Inference waste control for production LLM systems. Detect stalled agents, RAG bloat, and runaway inference, then stop them automatically."
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [
     { name = "Prismatic Labs", email = "marco@prismaticlabs.ai" }
 ]
@@ -24,7 +24,6 @@ classifiers = [
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -42,7 +41,7 @@ Issues = "https://github.com/prismatic-labs/vetch/issues"
 
 [project.optional-dependencies]
 # Provider SDKs (uniform, first-class extras: pip install vetch[<provider>])
-openai = ["openai>=1.0,<2.0"]
+openai = ["openai>=1.0"]
 anthropic = ["anthropic>=0.18"]
 vertexai = ["google-cloud-aiplatform>=1.0"]
 genai = ["google-genai>=0.1.0"]  # Google GenAI SDK
@@ -75,6 +74,7 @@ dev = [
     "mypy>=1.0",
     "build",
     "twine",
+    "pyyaml>=6.0",  # scripts/preflight.py reads the CI workflow
 ]
 
 [project.scripts]
@@ -111,7 +111,7 @@ addopts = []
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM"]

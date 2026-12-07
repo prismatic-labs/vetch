@@ -35,4 +35,5 @@ export type {
   VetchTags,
   VetchThresholds,
   VetchUsage,
+  VetchWrappedModel,
 } from "./types.js";

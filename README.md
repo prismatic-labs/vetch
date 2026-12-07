@@ -16,9 +16,11 @@ import vetch
 vetch.instrument()
 vetch.set_stall_action("kill")  # or "warn", or "reroute"
 
-# Your agent loop here. Vetch detects stalls (short outputs with high
-# input similarity, the signature of a stuck loop) and raises
-# vetch.StallDetected before more money is wasted.
+with vetch.Session():
+    run_agent()  # your existing agent loop
+    # If it stalls (short outputs, most calls sending the same input length: the
+    # signature of a stuck loop), the next LLM call raises vetch.StallDetected
+    # before more money is wasted.
 ```
 
 - **[Live demo: kill a runaway agent](examples/circuit_breaker_demo_web.py)** — browser dashboard (mock mode needs no API key); CLI twin: [`circuit_breaker_demo.py`](examples/circuit_breaker_demo.py)
@@ -35,7 +37,7 @@ vetch.set_stall_action("kill")  # or "warn", or "reroute"
 - **Framework integrations:** LangChain and LlamaIndex callback handlers; first-party [Vercel AI SDK middleware](packages/vetch-ai-sdk/) (JS/TS).
 - **Control:** circuit breakers (stall detection → warn/kill/reroute) and warn-only budgets on cost/energy/carbon.
 - **Export & tooling:** OpenTelemetry / OTLP export (GenAI semantic conventions), an MCP server for agents, a CLI (`vetch estimate|compare|audit|calibrate`), and local GPU calibration.
-- **Metadata-only:** never reads prompt or completion text. It touches only the model, token counts, timing, and finish reason.
+- **Metadata-only:** never stores or sends prompt or response text. It reads the model, token counts, timing and finish reason, and counts the characters of each response to estimate usage and spot empty answers.
 
 ## The problem
 
@@ -105,7 +107,7 @@ response = client.chat.completions.create(
 
 ### `wrap()`: per-call, explicit
 
-Context manager around individual calls. Best for per-call metrics, different tags per call, or avoiding global patching:
+Context manager around individual calls. Best for per-call metrics, different tags per call, or recording only some calls. It works without `instrument()`:
 
 ```python
 from vetch import wrap
@@ -125,15 +127,15 @@ print(f"Carbon: {ctx.event['estimated_carbon_g']} gCO2e")
 
 | | `instrument()` | `wrap()` |
 |--|----------------|----------|
-| Setup | One line at startup | Context manager per call |
-| Scope | All calls, all providers | Individual calls |
+| Setup | One line at startup | Context manager around one or more calls |
+| Scope | All calls, all providers | The calls inside the block, one event each |
 | Tags | Same tags for everything | Different tags per call |
-| Metrics access | Via event callbacks | Via `ctx.event` dict |
+| Metrics access | Via event callbacks | `ctx.event` (last call), `ctx.total_cost_usd` and friends (whole block) |
 | Best for | Production services | Notebooks, experiments, per-feature attribution |
 
 Both are fail-open and add <5ms overhead. Async is supported via `awrap()`.
 
-**Import order matters.** `instrument()` can only patch SDKs already imported: import your SDK *before* calling `instrument()`, or call it again afterwards. Check coverage at runtime with `vetch.instrumentation_status()`. Full coverage matrix (frameworks, versions tested, transitive support): [QUICKSTART.md](QUICKSTART.md).
+**Order doesn't matter.** Both cover clients you have already created and SDKs you import later. Check coverage at runtime with `vetch.instrumentation_status()`. Vetch is tested with `openai` 1.x to 3.x, `anthropic` 0.18 to 2.x and `google-genai` up to 3.x. Calls through a newer version are still recorded, with a warning.
 
 ## Attribute waste
 
@@ -149,7 +151,10 @@ with vetch.Session(tags={"agent": "researcher", "task": "summarize"}) as session
 print(f"Total cost:   ${session.total_cost_usd}")
 print(f"Total energy: {session.total_energy_wh} Wh")
 print(f"Call count:   {session.call_count}")
+print(f"Not in the cost: {session.unpriced_calls} calls to models with no known price")
 ```
+
+Vetch never guesses a price. If a model is missing from the registry, `estimated_cost_usd` is `None`, the energy estimate is marked low confidence, and sessions, budgets, and reports count the call as unpriced.
 
 Sessions nest, and support distributed propagation across microservices via `session.inject_headers()` / `vetch.Session.from_headers()`. See [docs/attribution.md](docs/attribution.md) for tool/capability observability (dead-tool schema waste, `configure_capabilities`) and header propagation examples.
 
@@ -166,7 +171,7 @@ When `STALL-001` fires, Vetch can intervene without manual action:
 
 `set_stall_action` is currently wired to `STALL-001`. Per-advisory, per-tag, and per-session policies are planned; see [ROADMAP.md](ROADMAP.md).
 
-`vetch.StallDetected` inherits from `RuntimeError`, so a generic `except ValueError:` handler will not swallow it. Recover with `session.clear_stall()` after a human-in-the-loop fix. The circuit breaker needs an explicit `Session`. [docs/how-detection-works.md](docs/how-detection-works.md) explains why `instrument()` alone is observability-only.
+`vetch.StallDetected` inherits from `RuntimeError`, so `except ValueError:` will not swallow it, but `except Exception:` will. Every further call is refused before it reaches the provider, so nothing more is spent, but a loop that retries on `except Exception:` keeps spinning. Put `except vetch.VetchInterrupt: raise` before it. Recover with `session.clear_stall()` after a human-in-the-loop fix. The circuit breaker needs an explicit `Session`. [docs/how-detection-works.md](docs/how-detection-works.md) explains why `instrument()` alone is observability-only.
 
 Thresholds can be tuned per workflow when a pattern is expected. For example, a classification route that returns three tokens can lower the STALL-001 low-output threshold without affecting other routes:
 
@@ -182,7 +187,7 @@ with vetch.Session(
 
 `vetch audit` reads locally stored metadata, runs advisory detection, computes per-tag attribution, and estimates observed and projected avoidable cost. A typical adoption motion:
 
-1. **Instrument.** Call `vetch.instrument(region="us-east-1", tags={"service": "my-service"})`. All providers now tracked.
+1. **Instrument and store.** Call `vetch.instrument(region="us-east-1", tags={"service": "my-service"})`, then `vetch.configure_storage()`. The audit reads what the second call keeps in `~/.vetch/usage.db`: metadata only, and off unless you ask for it.
 2. **Tag and observe.** Add tags to attribute spend, and run in `set_stall_action("warn")` to watch advisories without intervening.
 3. **Audit.** After real traffic accumulates, run the report.
 4. **Promote.** For confirmed `STALL-001` patterns, move to `"kill"` or `"reroute"`. Treat non-stall advisories as a review queue: fix the workflow, retriever, cache config, or attribution gaps before automating.
@@ -210,7 +215,7 @@ Vetch treats energy and carbon as first-class outputs alongside cost. Figures sh
 | 2 | **Validated** | ±50–100% | Crowdsourced aggregates |
 | 3 | **Estimated** | Order of magnitude | Parameter-based calculation, or a proxy/family match |
 
-The bundled registry covers 60 models, with aliases resolving many more dated and versioned names. Run `vetch methodology` for the current per-model tier and provenance. Use these estimates as internal inputs for FinOps, engineering, and sustainability planning. They are not carbon certification, regulatory disclosure, or water accounting. For methodology, citations, and Tier 1 coverage, see [docs/energy-methodology.md](docs/energy-methodology.md).
+The bundled registry lists each model it covers, with aliases resolving many more dated and versioned names. Run `vetch methodology` for the current per-model tier and provenance. Use these estimates as internal inputs for FinOps, engineering, and sustainability planning. They are not carbon certification, regulatory disclosure, or water accounting. For methodology, citations, and Tier 1 coverage, see [docs/energy-methodology.md](docs/energy-methodology.md).
 
 ### Model coverage and resolution
 
@@ -227,14 +232,14 @@ If `region` is unset, Vetch falls back to `VETCH_REGION`, then cloud provider en
 ```python
 import vetch
 
-vetch.set_budget("hourly", cost_usd=10.0, energy_wh=50.0)
+vetch.set_budget("hourly", cost_usd=10.0, energy_wh=50.0, window="hour")
 
 @vetch.on_budget_alert
 def handle_alert(alert):
     print(f"Budget alert: {alert}")
 ```
 
-Budget thresholds never block LLM calls; they trigger alerts only. Blocking policies are planned.
+`window` can be `"request"` (the default), `"session"`, `"hour"` or `"day"`. Budget thresholds never block LLM calls; they trigger alerts only. Blocking policies are planned.
 
 ## OTLP export (Grafana, Datadog)
 
@@ -269,7 +274,7 @@ Tools include `vetch_estimate`, `vetch_compare`, `vetch_session_stats`, `vetch_s
 ```bash
 vetch status                                                  # status and configuration
 vetch estimate --model gpt-4o --input-tokens 1000 --output-tokens 500
-vetch compare --models gpt-4o,claude-3-opus,gemini-1.5-pro --tokens 1000
+vetch compare --models gpt-4o,claude-3-opus,gemini-1.5-pro --input-tokens 1000
 vetch audit --window 24h --tags team=ml --format json         # stored-event audit
 vetch report --days 7 --tags team=ml                          # usage report
 vetch dashboard --export grafana --output dashboard.json
@@ -346,7 +351,8 @@ OpenAI-compatible endpoints work automatically with `vetch.instrument()` and are
 |----------|-------------|
 | `VETCH_DISABLED` | Set to `true` to completely disable Vetch (emergency kill switch) |
 | `VETCH_REGION` | Default grid region (e.g., `us-east-1`, `eu-west-1`) |
-| `VETCH_OUTPUT` | Output target: `none` (default), `stderr`, or file path |
+| `VETCH_OUTPUT` | Output target: `none` (default), `stderr`, a file path, or `logging` (events go to your app's own logging setup, at INFO on the `vetch.emitter` logger) |
+| `VETCH_THREAD_CONTEXT` | Set to `false` to stop work submitted to a `ThreadPoolExecutor` inside a `Session` or `wrap()` from belonging to it |
 | `VETCH_HOME` | Vetch home directory (default: `~/.vetch/`) |
 | `VETCH_REGISTRY_REMOTE` | Set to `false` to disable remote registry updates |
 | `VETCH_REGISTRY_PATH` | Path to offline registry directory (air-gapped environments) |
@@ -354,12 +360,13 @@ OpenAI-compatible endpoints work automatically with `vetch.instrument()` and are
 | `VETCH_SELF_HOSTED` | Force the self-hosted provider label when the host can't be auto-classified |
 | `ELECTRICITY_MAPS_API_KEY` | API key for live grid carbon intensity data |
 | `VETCH_CACHE_MODE` | Set to `memory-only` for serverless/Lambda environments |
+| `VETCH_CI_SUMMARY` | Set to `1` to print a summary of the process's calls (count, energy, carbon, cost) to stdout when it exits. Experimental. Off by default, in CI too |
 
 ## Design guarantees
 
 - **Fail-open.** Every operation (patching, calculation, emission) is wrapped in isolated error handlers. If Vetch fails, your LLM call proceeds normally and a `tracking_disabled: true` event is logged. Vetch will never cause an inference outage.
 - **Privacy.** Vetch never stores prompt or completion text. It records only token counts, model names, timing, tags, finish reason, and visible output character count. No PII or prompt data leaves your environment.
-- **Thread safety.** `contextvars` for async session isolation, locked session stats, and `WeakKeyDictionary` for client patching. Create a `Session` per request/job/agent; set global config (`set_stall_action`, `set_advisory_thresholds`) at startup, not per request.
+- **Thread safety.** `contextvars` for async session isolation, locked session stats, and `WeakKeyDictionary` for client patching. Work submitted to a `ThreadPoolExecutor` inside a `Session` or `wrap()` belongs to it, as with `asyncio.to_thread` (Vetch makes `submit` copy the caller's context while one is open; `VETCH_THREAD_CONTEXT=false` turns this off); a plain `threading.Thread` does not. Create a `Session` per request/job/agent; set global config (`set_stall_action`, `set_advisory_thresholds`) at startup, not per request.
 
 ## Current limitations
 

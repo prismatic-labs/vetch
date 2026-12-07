@@ -143,7 +143,8 @@ def instrument_azure_openai_module() -> bool:
         return False
 
     try:
-        import openai  # type: ignore[import-not-found]
+        # Not an import statement: see instrument_openai_module.
+        openai: Any = sys.modules["openai"]
 
         # Check that AzureOpenAI class exists (openai >= 1.0)
         if not hasattr(openai, "AzureOpenAI"):
@@ -204,7 +205,7 @@ def uninstrument_azure_openai_module() -> bool:
         return True
 
     try:
-        import openai
+        import openai  # type: ignore[import-not-found]
 
         with _instrument_lock:
             # Restore original __init__

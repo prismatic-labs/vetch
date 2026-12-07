@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import functools
 import os
-from typing import Any, Callable, TypeVar
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 import vetch.calculation as _calc
 from vetch.advisory import generate_advisories
@@ -98,15 +99,17 @@ def vetch_estimate(
         )
     )
 
+    priced = billing_tier != "none"
+
     # Training context
-    training_context = contextualize_footprint(carbon_g)
+    training_context = contextualize_footprint(carbon_g) if carbon_g is not None else []
 
     return {
         "model": model,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "energy_wh": round(energy_wh, 6),
-        "carbon_g": round(carbon_g, 6),
+        "carbon_g": None if carbon_g is None else round(carbon_g, 6),
         "water_l": None if water_l is None else round(water_l, 8),
         "water_ml": None if water_ml is None else round(water_ml, 4),
         "water_tier": water.tier,
@@ -115,10 +118,10 @@ def vetch_estimate(
         "water_accounting_kind": water.accounting,
         "water_uncertainty_pct": water.uncertainty_pct,
         "water_warnings": list(water.warnings),
-        "cost_usd": round(total_cost, 6),
+        "cost_usd": round(total_cost, 6) if priced else None,
         "cost_breakdown": {
-            "input_usd": round(input_cost, 6),
-            "output_usd": round(output_cost, 6),
+            "input_usd": round(input_cost, 6) if priced else None,
+            "output_usd": round(output_cost, 6) if priced else None,
             "billing_tier": billing_tier,
         },
         "confidence": confidence,
@@ -205,12 +208,17 @@ def vetch_compare(
                 )
             )
 
-        cheapest = min(valid, key=lambda r: r.get("cost_usd", float("inf")))
-        greenest = min(valid, key=lambda r: r.get("carbon_g", float("inf")))
+        priced = [r for r in valid if r.get("cost_usd") is not None]
+        cheapest = min(priced, key=lambda r: r["cost_usd"]) if priced else None
+        greenest, abstain_reason = _greenest(valid)
+        if abstain_reason is not None:
+            comparison_warning = (
+                (comparison_warning + " ") if comparison_warning else ""
+            ) + abstain_reason
 
         for r in valid:
-            r["is_cheapest"] = r["model"] == cheapest["model"]
-            r["is_greenest"] = r["model"] == greenest["model"]
+            r["is_cheapest"] = cheapest is not None and r["model"] == cheapest["model"]
+            r["is_greenest"] = greenest is not None and r["model"] == greenest["model"]
 
     return {
         "comparisons": valid,
@@ -228,10 +236,82 @@ def vetch_compare(
     }
 
 
+def _greenest(rows: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
+    """The lowest-carbon row, or None and the reason the evidence can't name one.
+
+    A model is named greenest only when every row's energy comes from local
+    measurement or published benchmarks (tiers 0-2), every row has a carbon
+    figure, and the lowest figure is not shared. An order-of-magnitude estimate
+    (tier 3) would win whenever it happened to guess low, and two estimates
+    anchored on the same measured sibling say nothing about each other.
+    """
+    if len(rows) < 2:
+        return None, None
+    estimated = sorted(
+        str(r["model"])
+        for r in rows
+        if r.get("energy_tier") is None or int(r["energy_tier"]) >= 3
+    )
+    if estimated:
+        return None, (
+            "Not enough evidence to name a greenest model: "
+            f"{', '.join(estimated)} only "
+            f"{'has' if len(estimated) == 1 else 'have'} order-of-magnitude energy "
+            "estimates (tier 3)."
+        )
+    if any(r.get("carbon_g") is None for r in rows):
+        return None, (
+            "Not enough evidence to name a greenest model: "
+            "some models have no carbon figure."
+        )
+    lowest = min(float(r["carbon_g"]) for r in rows)
+    tied = [r for r in rows if float(r["carbon_g"]) == lowest]
+    if len(tied) > 1:
+        return None, (
+            "Not enough evidence to name a greenest model: "
+            f"{', '.join(sorted(str(r['model']) for r in tied))} have the same figure."
+        )
+    return tied[0], None
+
+
+# This server runs in its own process, so it cannot see the application's calls
+# directly. It reads what the application keeps in local storage.
+_STORED_WINDOW_HOURS = 24
+_NO_STORAGE_NOTE = (
+    "This server runs in its own process and cannot see your application's calls. "
+    "Call vetch.configure_storage() in the application; this tool then reads "
+    "~/.vetch/usage.db."
+)
+
+
+def _storage_available() -> bool:
+    from vetch.storage import get_db_path
+
+    return get_db_path().exists()
+
+
 @_safe
 def vetch_session_stats() -> dict[str, Any]:
-    """Return current session statistics with advisories and training context."""
-    stats = get_session_stats()
+    """Return recent statistics with advisories and training context.
+
+    Reads the application's calls from local storage, over the last 24 hours.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from vetch.stats import SessionStats
+
+    source: dict[str, Any]
+    if _storage_available():
+        from vetch.storage import query_events
+
+        end = datetime.now(timezone.utc)
+        stats = SessionStats()
+        for event in query_events(end - timedelta(hours=_STORED_WINDOW_HOURS), end):
+            stats.update(event)
+        source = {"source": "local storage", "window_hours": _STORED_WINDOW_HOURS}
+    else:
+        stats = get_session_stats()
+        source = {"source": "this server only", "note": _NO_STORAGE_NOTE}
     summary = stats.summary()
     advisories = generate_advisories(stats)
 
@@ -239,9 +319,11 @@ def vetch_session_stats() -> dict[str, Any]:
     training_context = contextualize_footprint(stats.total_carbon_g)
 
     return {
+        **source,
         **summary,
         "total_energy_wh": stats.total_energy_wh,
         "total_carbon_g": stats.total_carbon_g,
+        "carbon_unknown_calls": stats.carbon_unknown_calls,
         "total_water_ml": summary.get("total_water_ml"),
         "water_attributed_calls": summary.get("water_attributed_calls"),
         "water_unattributed_calls": summary.get("water_unattributed_calls"),
@@ -320,7 +402,14 @@ def vetch_registry_lookup(model: str) -> dict[str, Any]:
 
 @_safe
 def vetch_check_budget() -> dict[str, Any]:
-    """Check remaining budget across all configured budgets."""
+    """Check budgets set in this server's environment against stored spend.
+
+    Budgets set inside the application live in its process; this server sees the
+    ``VETCH_BUDGET_*`` variables in its own configuration, and measures them
+    against what the application keeps in local storage.
+    """
+    from datetime import datetime, timedelta, timezone
+
     from vetch.budget import get_budget_detail
 
     budgets = get_budget_detail()
@@ -328,8 +417,45 @@ def vetch_check_budget() -> dict[str, Any]:
         return {
             "budgets": {},
             "message": (
-                "No budgets configured. "
-                "Set via VETCH_BUDGET_SESSION_COST_USD or vetch.budget.set_budget()."
+                "No budgets configured. Set VETCH_BUDGET_COST_USD (per call) or "
+                "VETCH_BUDGET_SESSION_COST_USD (last 24 hours) in this server's env."
             ),
         }
-    return {"budgets": budgets}
+    if not _storage_available():
+        return {"budgets": budgets, "note": _NO_STORAGE_NOTE}
+
+    from vetch.storage import query_usage
+
+    now = datetime.now(timezone.utc)
+    starts = {
+        "hour": now - timedelta(hours=1),
+        "day": now.replace(hour=0, minute=0, second=0, microsecond=0),
+        "session": now - timedelta(hours=_STORED_WINDOW_HOURS),
+    }
+    for detail in budgets.values():
+        start = starts.get(detail["window"])
+        if start is None:
+            detail["note"] = "Applies to each call; there is nothing to add up."
+            continue
+        usage = query_usage(start, now)
+        spent = {
+            "cost_usd": usage.total_cost_usd,
+            "energy_wh": usage.total_energy_wh,
+            "carbon_g": usage.total_carbon_g,
+        }
+        detail["unpriced_calls"] = usage.unpriced_requests
+        detail["carbon_unknown_calls"] = usage.carbon_unknown_requests
+        if usage.lost_events:
+            detail["unsaved_calls"] = sum(usage.lost_events.values())
+        detail["measured_since"] = start.isoformat()
+        for metric, accumulated in spent.items():
+            limit = detail.get(metric)
+            if limit is None:
+                continue
+            threshold = limit["threshold"]
+            limit["accumulated"] = round(accumulated, 6)
+            limit["remaining"] = round(max(0.0, threshold - accumulated), 6)
+            limit["percentage_used"] = (
+                round(min(100.0, accumulated / threshold * 100), 1) if threshold > 0 else 0.0
+            )
+    return {"budgets": budgets, "source": "local storage"}

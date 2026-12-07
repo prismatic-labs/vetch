@@ -69,8 +69,7 @@ class TestCIStatsTracking:
         """track_ci_event accumulates stats."""
         import vetch.ci
 
-        # Mock is_ci to return True
-        with patch.object(vetch.ci, "is_ci", return_value=True):
+        with patch.object(vetch.ci, "summary_enabled", return_value=True):
             vetch.ci.track_ci_event({
                 "estimated_energy_wh": 0.001,
                 "estimated_carbon_g": 0.05,
@@ -86,7 +85,7 @@ class TestCIStatsTracking:
         """Multiple events accumulate correctly."""
         import vetch.ci
 
-        with patch.object(vetch.ci, "is_ci", return_value=True):
+        with patch.object(vetch.ci, "summary_enabled", return_value=True):
             for _ in range(3):
                 vetch.ci.track_ci_event({
                     "estimated_energy_wh": 0.001,
@@ -99,11 +98,11 @@ class TestCIStatsTracking:
             assert abs(vetch.ci._CI_STATS["carbon_g"] - 0.15) < 1e-9
             assert abs(vetch.ci._CI_STATS["cost_usd"] - 0.03) < 1e-9
 
-    def test_track_skipped_when_not_ci(self) -> None:
-        """Tracking is skipped when not in CI."""
+    def test_track_skipped_when_not_asked_for(self) -> None:
+        """Tracking is skipped unless VETCH_CI_SUMMARY is set."""
         import vetch.ci
 
-        with patch.object(vetch.ci, "is_ci", return_value=False):
+        with patch.object(vetch.ci, "summary_enabled", return_value=False):
             vetch.ci.track_ci_event({
                 "estimated_energy_wh": 0.001,
                 "estimated_carbon_g": 0.05,
@@ -116,7 +115,7 @@ class TestCIStatsTracking:
         """Missing fields default to 0."""
         import vetch.ci
 
-        with patch.object(vetch.ci, "is_ci", return_value=True):
+        with patch.object(vetch.ci, "summary_enabled", return_value=True):
             vetch.ci.track_ci_event({})
 
             assert vetch.ci._CI_STATS["count"] == 1
@@ -126,7 +125,7 @@ class TestCIStatsTracking:
         """None fields default to 0."""
         import vetch.ci
 
-        with patch.object(vetch.ci, "is_ci", return_value=True):
+        with patch.object(vetch.ci, "summary_enabled", return_value=True):
             vetch.ci.track_ci_event({
                 "estimated_energy_wh": None,
                 "estimated_carbon_g": None,
@@ -176,3 +175,62 @@ class TestCISummaryPrinting:
         assert "5.678 g CO2e" in captured.out
         assert "$0.4567" in captured.out
         assert "Efficiency Check Complete" in captured.out
+
+
+class TestCISummaryIsOptIn:
+    """CI alone prints nothing; VETCH_CI_SUMMARY=1 asks for the summary."""
+
+    @pytest.fixture(autouse=True)
+    def fresh_module(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import vetch.ci
+
+        monkeypatch.setattr(vetch.ci, "_SUMMARY_REGISTERED", False)
+        monkeypatch.setattr(vetch.ci, "_EXPERIMENTAL_WARNING_ISSUED", True)
+
+    @pytest.mark.parametrize(
+        "env,expected",
+        [
+            ({"CI": "true", "GITHUB_ACTIONS": "true"}, False),
+            ({"VETCH_CI_SUMMARY": "1"}, True),
+            ({"VETCH_CI_SUMMARY": "True"}, True),
+            ({"VETCH_CI_SUMMARY": "0"}, False),
+            ({"VETCH_CI_SUMMARY": "false"}, False),
+            ({}, False),
+        ],
+    )
+    def test_summary_enabled(self, env: dict[str, str], expected: bool) -> None:
+        import vetch.ci
+
+        with patch.dict(os.environ, env, clear=True):
+            assert vetch.ci.summary_enabled() is expected
+
+    def test_ci_alone_tracks_and_prints_nothing(self, capsys: pytest.CaptureFixture[str]) -> None:
+        import vetch.ci
+
+        with patch.dict(os.environ, {"CI": "true", "GITHUB_ACTIONS": "true"}, clear=True), \
+                patch.object(vetch.ci.atexit, "register") as register:
+            vetch.ci.track_ci_event({"estimated_energy_wh": 0.001})
+        assert vetch.ci._CI_STATS["count"] == 0
+        register.assert_not_called()
+        vetch.ci._print_ci_summary()
+        assert capsys.readouterr().out == ""
+
+    def test_asking_for_it_registers_the_summary_once(self) -> None:
+        import vetch.ci
+
+        with patch.dict(os.environ, {"VETCH_CI_SUMMARY": "1"}, clear=True), \
+                patch.object(vetch.ci.atexit, "register") as register:
+            vetch.ci.track_ci_event({"estimated_energy_wh": 0.001})
+            vetch.ci.track_ci_event({"estimated_energy_wh": 0.001})
+        assert vetch.ci._CI_STATS["count"] == 2
+        register.assert_called_once_with(vetch.ci._print_ci_summary)
+
+    def test_importing_in_ci_registers_nothing(self) -> None:
+        import importlib
+
+        import vetch.ci
+
+        with patch.dict(os.environ, {"CI": "true"}, clear=True), \
+                patch("atexit.register") as register:
+            importlib.reload(vetch.ci)
+        register.assert_not_called()

@@ -36,6 +36,10 @@ SYNC_PAIRS = [
         REPO_ROOT / "src/vetch/sensing/global_averages.json",
         REPO_ROOT / "packages/vetch-ai-sdk/src/sensing/global_averages.json",
     ),
+    (
+        REPO_ROOT / "src/vetch/sensing/region_zones.json",
+        REPO_ROOT / "packages/vetch-ai-sdk/src/sensing/region_zones.json",
+    ),
 ]
 
 

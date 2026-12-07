@@ -9,7 +9,8 @@ Provides status checks for Vetch components:
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 
 def get_health_status() -> dict[str, Any]:

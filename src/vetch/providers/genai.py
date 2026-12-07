@@ -17,16 +17,31 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
+import sys
 import threading
-import types
 import weakref
 from collections.abc import AsyncGenerator, Generator
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
+from vetch._instrumentation import (
+    HookedOriginal,
+    hook_method,
+    is_metered,
+    original_of,
+    report_not_hooked,
+)
 from vetch._stall import apply_stall_action, looks_like_param_mismatch
-from vetch.context import get_active_context
-from vetch.providers._google_usage import build_google_usage
+from vetch._streams import (
+    AsyncStreamMixin,
+    BaseStreamWrapper,
+    fail_open_metering,
+    patch_init,
+    restore_instance_method,
+)
+from vetch.compat import get_genai_version, warn_if_untested
+from vetch.context import get_active_context, mark_call_start
+from vetch.providers._google_usage import build_google_usage, extract_cached_tokens
 from vetch.proxy import is_vetch_patched
 
 if TYPE_CHECKING:
@@ -45,6 +60,7 @@ _client_lock = threading.Lock()
 _module_original_init: Any = None
 
 
+@fail_open_metering
 def _capture_genai_error(model_kwarg: Any, exc: BaseException) -> None:
     """Capture error metadata to active context before re-raising."""
     from vetch.wrapper import auto_context_for_instrumented_call
@@ -72,53 +88,27 @@ def _capture_genai_error(model_kwarg: Any, exc: BaseException) -> None:
                 )
 
 
-class _GenAIStreamWrapper:
+class _GenAIStreamWrapper(BaseStreamWrapper):
     """Sync wrapper for Google GenAI streaming responses.
 
     Iterates over chunks, extracts usage from the final chunk,
     and emits a single tracking event on stream completion or error.
     """
 
-    __slots__ = (
-        "_stream", "_model", "_accumulated_chars",
-        "_final_usage", "_complete", "_error", "_error_type", "_captured",
-    )
-
     def __init__(self, stream: Any, model: str) -> None:
-        self._stream = stream
+        super().__init__(stream)
         self._model = model
-        self._accumulated_chars = 0
         self._final_usage: Usage | None = None
-        self._complete = False
-        self._error = False
-        self._error_type: str | None = None
-        self._captured = False
-
-    def __iter__(self) -> _GenAIStreamWrapper:
-        return self
-
-    def __next__(self) -> Any:
-        try:
-            chunk = next(self._stream)
-            self._process_chunk(chunk)
-            return chunk
-        except StopIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
+        self._cache_read_tokens: int | None = None
 
     def _process_chunk(self, chunk: Any) -> None:
-        text = getattr(chunk, "text", None)
-        if text:
-            self._accumulated_chars += len(text)
         usage_metadata = getattr(chunk, "usage_metadata", None)
         if usage_metadata:
             self._final_usage = build_google_usage(usage_metadata)
+            self._cache_read_tokens = extract_cached_tokens(usage_metadata)
+        text = getattr(chunk, "text", None)
+        if text:
+            self._accumulated_chars += len(text)
 
     def _capture_to_context(self) -> None:
         if self._captured:
@@ -127,69 +117,60 @@ class _GenAIStreamWrapper:
 
         from vetch.wrapper import auto_context_for_instrumented_call
 
-        ctx = get_active_context()
-        if ctx is not None:
+        with auto_context_for_instrumented_call("google_genai"):
+            ctx = get_active_context()
+            if ctx is None:
+                return
             ctx.capture(
                 model=self._model,
                 provider="google_genai",
                 usage=self._final_usage,
+                cache_read_tokens=self._cache_read_tokens,
                 is_stream=True,
                 accumulated_chars=self._accumulated_chars,
                 complete=self._complete,
                 error=self._error,
                 error_type=self._error_type,
+                warnings=self._stream_warnings(),
             )
-            return
-
-        with auto_context_for_instrumented_call("google_genai"):
-            inner_ctx = get_active_context()
-            if inner_ctx is not None:
-                inner_ctx.capture(
-                    model=self._model,
-                    provider="google_genai",
-                    usage=self._final_usage,
-                    is_stream=True,
-                    accumulated_chars=self._accumulated_chars,
-                    complete=self._complete,
-                    error=self._error,
-                    error_type=self._error_type,
-                )
-
-    def __enter__(self) -> _GenAIStreamWrapper:
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        if exc_type is not None:
-            self._error = True
-            self._error_type = exc_type.__name__
-        self._capture_to_context()
 
 
-class _AsyncGenAIStreamWrapper(_GenAIStreamWrapper):
+class _AsyncGenAIStreamWrapper(AsyncStreamMixin, _GenAIStreamWrapper):  # type: ignore[misc]
     """Async wrapper for Google GenAI streaming responses."""
 
-    def __aiter__(self) -> _AsyncGenAIStreamWrapper:
-        return self
 
-    async def __anext__(self) -> Any:
-        try:
-            chunk = await self._stream.__anext__()
-            self._process_chunk(chunk)
-            return chunk
-        except StopAsyncIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
+@fail_open_metering
+def _capture_genai_response(response: Any, requested_model: Any = None) -> None:
+    """Report a non-streaming response to the active context."""
+    usage, cache_read, cache_create = extract_usage(response)
+    model = extract_model(response)
+    if model == "unknown" and isinstance(requested_model, str):
+        model = _normalize_model_name(requested_model)
+
+    ctx = get_active_context()
+    if ctx is None:
+        return
+
+    from vetch.capabilities import (
+        extract_genai_tools_invoked,
+        merge_capability_capture,
+    )
+
+    invoked, tool_count = extract_genai_tools_invoked(response)
+    cap_kwargs = merge_capability_capture(
+        tools_invoked=invoked,
+        tool_call_count=tool_count,
+    )
+    if ctx.attribution_model:
+        model = ctx.attribution_model
+    ctx.capture(
+        model=model,
+        provider="google_genai",
+        usage=usage,
+        cache_read_tokens=cache_read,
+        cache_creation_tokens=cache_create,
+        **cap_kwargs,
+    )
 
 
 def _record_reroute_fallback(exc: Exception, original_model: str) -> None:
@@ -227,6 +208,7 @@ class _WeakMethodWrapper:
         client = self._client_ref()
         if client is None:
             raise RuntimeError("Client was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[client][self._method_name]
 
@@ -275,33 +257,7 @@ class _WeakMethodWrapper:
                 model_name = _normalize_model_name(str(kwargs.get("model", "unknown")))
                 return _GenAIStreamWrapper(response, model_name)
 
-            # Non-streaming: extract and capture metadata immediately
-            usage, cache_read, cache_create = extract_usage(response)
-            model = extract_model(response)
-
-            ctx = get_active_context()
-            if ctx is not None:
-                from vetch.capabilities import (
-                    extract_genai_tools_invoked,
-                    merge_capability_capture,
-                )
-
-                invoked, tool_count = extract_genai_tools_invoked(response)
-                cap_kwargs = merge_capability_capture(
-                    tools_invoked=invoked,
-                    tool_call_count=tool_count,
-                )
-                if ctx.attribution_model:
-                    model = ctx.attribution_model
-                ctx.capture(
-                    model=model,
-                    provider="google_genai",
-                    usage=usage,
-                    cache_read_tokens=cache_read,
-                    cache_creation_tokens=cache_create,
-                    **cap_kwargs,
-                )
-
+            _capture_genai_response(response, kwargs.get("model"))
             return response
 
 
@@ -323,6 +279,7 @@ class _WeakAsyncMethodWrapper:
         client = self._client_ref()
         if client is None:
             raise RuntimeError("Client was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[client][self._method_name]
 
@@ -368,34 +325,35 @@ class _WeakAsyncMethodWrapper:
                 model_name = _normalize_model_name(str(kwargs.get("model", "unknown")))
                 return _AsyncGenAIStreamWrapper(response, model_name)
 
-            # Non-streaming: extract and capture metadata immediately
-            usage, cache_read, cache_create = extract_usage(response)
-            model = extract_model(response)
-
-            ctx = get_active_context()
-            if ctx is not None:
-                from vetch.capabilities import (
-                    extract_genai_tools_invoked,
-                    merge_capability_capture,
-                )
-
-                invoked, tool_count = extract_genai_tools_invoked(response)
-                cap_kwargs = merge_capability_capture(
-                    tools_invoked=invoked,
-                    tool_call_count=tool_count,
-                )
-                if ctx.attribution_model:
-                    model = ctx.attribution_model
-                ctx.capture(
-                    model=model,
-                    provider="google_genai",
-                    usage=usage,
-                    cache_read_tokens=cache_read,
-                    cache_creation_tokens=cache_create,
-                    **cap_kwargs,
-                )
-
+            _capture_genai_response(response, kwargs.get("model"))
             return response
+
+
+@fail_open_metering
+def _capture_genai_embedding(response: Any, kwargs: dict[str, Any]) -> None:
+    """Report an embedding call (usage has ``prompt_token_count`` only)."""
+    usage_metadata = getattr(response, "usage_metadata", None)
+    ctx = get_active_context()
+    if not usage_metadata or ctx is None:
+        return
+
+    model = kwargs.get("model", "text-embedding-004")
+    if isinstance(model, str):
+        model = _normalize_model_name(model)
+
+    input_tokens = getattr(usage_metadata, "prompt_token_count", 0)
+    ctx.capture(
+        model=model,
+        provider="google_genai",
+        usage={
+            "text": {
+                "input_tokens": input_tokens,
+                "output_tokens": 0,  # Embeddings don't generate tokens
+                "total_tokens": input_tokens,
+            }
+        },
+        is_embedding=True,
+    )
 
 
 class _WeakEmbedWrapper:
@@ -416,6 +374,7 @@ class _WeakEmbedWrapper:
         client = self._client_ref()
         if client is None:
             raise RuntimeError("Client was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[client][self._method_name]
 
@@ -427,33 +386,7 @@ class _WeakEmbedWrapper:
             else:
                 response = original(*args, **kwargs)
 
-            # Extract metadata (embeddings use prompt_token_count)
-            usage_metadata = getattr(response, "usage_metadata", None)
-            if usage_metadata:
-                input_tokens = getattr(usage_metadata, "prompt_token_count", 0)
-
-                # Get model from kwargs or args
-                model = kwargs.get("model", "text-embedding-004")
-                if isinstance(model, str):
-                    model = _normalize_model_name(model)
-
-                usage: Usage = {
-                    "text": {
-                        "input_tokens": input_tokens,
-                        "output_tokens": 0,  # Embeddings don't generate tokens
-                        "total_tokens": input_tokens,
-                    }
-                }
-
-                ctx = get_active_context()
-                if ctx is not None:
-                    ctx.capture(
-                        model=model,
-                        provider="google_genai",
-                        usage=usage,
-                        is_embedding=True,
-                    )
-
+            _capture_genai_embedding(response, kwargs)
             return response
 
 
@@ -470,14 +403,9 @@ def extract_usage(response: Any) -> tuple[Usage | None, int | None, int | None]:
     if usage_metadata is None:
         return None, None, None
 
-    usage_dict = build_google_usage(usage_metadata)
-
-    # Google GenAI doesn't currently expose cache tokens in the same way
-    # as Vertex AI, so we return None for now
-    cache_read_tokens = None
-    cache_creation_tokens = None
-
-    return usage_dict, cache_read_tokens, cache_creation_tokens
+    # Writes to an explicit cache are billed when the cache is created, not per
+    # call, so there is no cache-creation count here.
+    return build_google_usage(usage_metadata), extract_cached_tokens(usage_metadata), None
 
 
 def _normalize_model_name(model: str) -> str:
@@ -510,9 +438,16 @@ def extract_model(response: Any) -> str:
     Returns:
         Normalized model identifier string.
     """
-    # Google GenAI returns models in format "models/gemini-1.5-pro-001"
-    # We normalize to just "gemini-1.5-pro"
-    model = getattr(response, "model_name", None) or "unknown"
+    # The SDK reports the model that answered as ``model_version``, sometimes in
+    # the form "models/gemini-1.5-pro-001", normalized to "gemini-1.5-pro".
+    model = next(
+        (
+            value
+            for value in (getattr(response, name, None) for name in ("model_version", "model_name"))
+            if isinstance(value, str) and value
+        ),
+        "unknown",
+    )
 
     if model == "unknown":
         return model
@@ -520,8 +455,44 @@ def extract_model(response: Any) -> str:
     return _normalize_model_name(model)
 
 
+# (name in _client_originals, path from the client to the object, method, wrapper)
+_CLIENT_METHODS: tuple[tuple[str, tuple[str, ...], str, Any], ...] = (
+    ("generate_content", ("models",), "generate_content", _WeakMethodWrapper),
+    ("generate_content_stream", ("models",), "generate_content_stream", _WeakMethodWrapper),
+    ("embed_content", ("models",), "embed_content", _WeakEmbedWrapper),
+    ("aio_generate_content", ("aio", "models"), "generate_content", _WeakAsyncMethodWrapper),
+    (
+        "aio_generate_content_stream",
+        ("aio", "models"),
+        "generate_content_stream",
+        _WeakAsyncMethodWrapper,
+    ),
+)
+
+
+def _metered_call(key: str, wrapper_cls: Any) -> Any:
+    def metered(resource: Any, original: Any) -> Any:
+        originals = HookedOriginal(resource, {key: (original, resource)})
+        return wrapper_cls(resource, key, originals)
+
+    return metered
+
+
+def hook_methods(module_name: str, module: Any) -> None:
+    """Hook the resource classes in ``module`` (see ``vetch._instrumentation``)."""
+    for key, path, method_name, wrapper_cls in _CLIENT_METHODS:
+        hook_method(
+            getattr(module, "AsyncModels" if "aio" in path else "Models", None),
+            method_name,
+            _metered_call(key, wrapper_cls),
+        )
+
+
 def patch_client(client: Any) -> None:
     """Patch a Google GenAI client to track inference.
+
+    The fallback for a client whose classes ``hook_methods`` did not find. Methods
+    that are recorded already are left alone.
 
     Args:
         client: google.genai.Client instance to patch.
@@ -533,104 +504,26 @@ def patch_client(client: Any) -> None:
         if is_vetch_patched(client):
             return
 
-        # Store originals
-        _client_originals[client] = {
-            "generate_content": None,
-            "generate_content_stream": None,
-            "aio_generate_content_stream": None,
-            "embed_content": None,
-        }
-
-        # Patch models.generate_content (sync)
-        if hasattr(client, "models") and hasattr(client.models, "generate_content"):
-            # Store as unbound method to avoid circular reference
-            # Try to extract __func__ for real methods, fall back to storing directly for Mocks
-            method = client.models.generate_content
-            if hasattr(method, "__func__"):
-                original_generate = method.__func__
-                original_self = client.models
-                _client_originals[client]["generate_content"] = (original_generate, original_self)
-            else:
-                # Mock object or already unbound - store directly
-                _client_originals[client]["generate_content"] = method
-
-            # Use wrapper class with weak reference to avoid GC cycle
-            client.models.generate_content = _WeakMethodWrapper(
-                client, "generate_content", _client_originals
+        originals: dict[str, Any] = {}
+        for key, path, method_name, wrapper_cls in _CLIENT_METHODS:
+            resource = client
+            for attribute in path:
+                resource = getattr(resource, attribute, None)
+            method = getattr(resource, method_name, None)
+            if method is None or is_metered(method):
+                continue
+            original = original_of(method)
+            # A real method is stored unbound next to the object it belongs to. A
+            # test double is called as it is.
+            originals[key] = (
+                (original, resource) if hasattr(method, "__func__") else original
             )
+            setattr(resource, method_name, wrapper_cls(client, key, _client_originals))
 
-        # Patch aio.models.generate_content (async)
-        if (
-            hasattr(client, "aio")
-            and hasattr(client.aio, "models")
-            and hasattr(client.aio.models, "generate_content")
-        ):
-            # Store as unbound method to avoid circular reference
-            method = client.aio.models.generate_content
-            if hasattr(method, "__func__"):
-                original_aio_generate = method.__func__
-                original_aio_self = client.aio.models
-                _client_originals[client]["aio_generate_content"] = (
-                    original_aio_generate,
-                    original_aio_self,
-                )
-            else:
-                _client_originals[client]["aio_generate_content"] = method
-
-            # Use async wrapper class with weak reference
-            client.aio.models.generate_content = _WeakAsyncMethodWrapper(
-                client, "aio_generate_content", _client_originals
-            )
-
-        # Patch models.generate_content_stream (sync streaming)
-        if hasattr(client, "models") and hasattr(client.models, "generate_content_stream"):
-            method = client.models.generate_content_stream
-            if hasattr(method, "__func__"):
-                _client_originals[client]["generate_content_stream"] = (
-                    method.__func__, client.models
-                )
-            else:
-                _client_originals[client]["generate_content_stream"] = method
-            client.models.generate_content_stream = _WeakMethodWrapper(
-                client, "generate_content_stream", _client_originals
-            )
-
-        # Patch aio.models.generate_content_stream (async streaming)
-        if (
-            hasattr(client, "aio")
-            and hasattr(client.aio, "models")
-            and hasattr(client.aio.models, "generate_content_stream")
-        ):
-            method = client.aio.models.generate_content_stream
-            if hasattr(method, "__func__"):
-                _client_originals[client]["aio_generate_content_stream"] = (
-                    method.__func__, client.aio.models
-                )
-            else:
-                _client_originals[client]["aio_generate_content_stream"] = method
-            client.aio.models.generate_content_stream = _WeakAsyncMethodWrapper(
-                client, "aio_generate_content_stream", _client_originals
-            )
-
-        # Patch models.embed_content (embeddings)
-        if hasattr(client, "models") and hasattr(client.models, "embed_content"):
-            # Store as unbound method to avoid circular reference
-            method = client.models.embed_content
-            if hasattr(method, "__func__"):
-                original_embed = method.__func__
-                original_embed_self = client.models
-                _client_originals[client]["embed_content"] = (original_embed, original_embed_self)
-            else:
-                _client_originals[client]["embed_content"] = method
-
-            # Use embed wrapper class with weak reference
-            client.models.embed_content = _WeakEmbedWrapper(
-                client, "embed_content", _client_originals
-            )
-
-        # Mark as patched (use vetch_patched not __vetch_patched__)
+        if not originals:
+            return
+        _client_originals[client] = originals
         client.vetch_patched = True
-
         logger.debug(f"Patched Google GenAI client: {client}")
 
 
@@ -644,56 +537,23 @@ def unpatch_client(client: Any) -> None:
         return
 
     with _client_lock:
-        if client not in _client_originals:
+        originals = _client_originals.pop(client, None)
+        if originals is None:
             return
 
-        originals = _client_originals[client]
-
-        # Restore originals (stored as either (unbound_func, self) tuples or direct Mock)
-        if originals.get("generate_content"):
-            original = originals["generate_content"]
+        for key, path, method_name, _ in _CLIENT_METHODS:
+            original = originals.get(key)
+            if original is None:
+                continue
+            resource = client
+            for attribute in path:
+                resource = getattr(resource, attribute)
             if isinstance(original, tuple):
-                func, self_obj = original
-                client.models.generate_content = types.MethodType(func, self_obj)
+                restore_instance_method(resource, method_name, original[0])
             else:
-                client.models.generate_content = original
+                setattr(resource, method_name, original)
 
-        if originals.get("aio_generate_content"):
-            original = originals["aio_generate_content"]
-            if isinstance(original, tuple):
-                func, self_obj = original
-                client.aio.models.generate_content = types.MethodType(func, self_obj)
-            else:
-                client.aio.models.generate_content = original
-
-        if originals.get("generate_content_stream"):
-            original = originals["generate_content_stream"]
-            if isinstance(original, tuple):
-                func, self_obj = original
-                client.models.generate_content_stream = types.MethodType(func, self_obj)
-            else:
-                client.models.generate_content_stream = original
-
-        if originals.get("aio_generate_content_stream"):
-            original = originals["aio_generate_content_stream"]
-            if isinstance(original, tuple):
-                func, self_obj = original
-                client.aio.models.generate_content_stream = types.MethodType(func, self_obj)
-            else:
-                client.aio.models.generate_content_stream = original
-
-        if originals.get("embed_content"):
-            original = originals["embed_content"]
-            if isinstance(original, tuple):
-                func, self_obj = original
-                client.models.embed_content = types.MethodType(func, self_obj)
-            else:
-                client.models.embed_content = original
-
-        # Clean up
-        del _client_originals[client]
         delattr(client, "vetch_patched")
-
         logger.debug(f"Unpatched Google GenAI client: {client}")
 
 
@@ -768,8 +628,8 @@ def instrument_genai_module() -> bool:
 
     Example:
         >>> import vetch
-        >>> vetch.instrument()  # Automatically calls this function
-        >>> import google.genai as genai
+        >>> vetch.instrument()
+        >>> import google.genai as genai  # Calls this function
         >>> client = genai.Client(api_key="...")
         >>> # All calls are now automatically tracked!
     """
@@ -778,25 +638,19 @@ def instrument_genai_module() -> bool:
     if _module_instrumented:
         return True
 
-    try:
-        import google.genai as genai
-    except ImportError:
+    # Not an import statement: see instrument_openai_module.
+    genai: Any = sys.modules.get("google.genai")
+    if genai is None:
         return False
 
-    # Store original Client.__init__ at MODULE level (strong reference)
-    _module_original_init = genai.Client.__init__
-
-    def patched_init(self: Any, *args: Any, **kwargs: Any) -> None:
-        """Patched Client.__init__ that auto-instruments."""
-        # Call original init
-        _module_original_init(self, *args, **kwargs)
-        # Auto-patch this client
-        patch_client(self)
-
-    # Patch Client.__init__
-    genai.Client.__init__ = patched_init  # type: ignore[method-assign]
+    try:
+        _module_original_init = patch_init(genai.Client, patch_client)
+    except Exception as e:
+        report_not_hooked("google.genai", e)
+        return False
 
     _module_instrumented = True
+    warn_if_untested(get_genai_version())
     logger.info("Google GenAI module instrumented for automatic tracking")
     return True
 

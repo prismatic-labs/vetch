@@ -8,9 +8,11 @@ These tests verify fail-open behavior:
 
 from __future__ import annotations
 
+import json as _json
 import tempfile
 import time
 from pathlib import Path
+from pathlib import Path as _Path
 from unittest.mock import patch
 
 from vetch.sensing.cache import CachedIntensity, FileCache
@@ -22,6 +24,13 @@ from vetch.sensing.grid import (
     get_carbon_intensity,
 )
 from vetch.sensing.memory_cache import MemoryCache
+
+# Expected values come from the averages file, so a data refresh keeps these tests.
+_AVERAGES = _json.loads(
+    (_Path(__file__).resolve().parents[1] / "src/vetch/sensing/global_averages.json").read_text()
+)
+_WORLD = float(_AVERAGES["global"])
+_US_EAST_1 = float(_AVERAGES["regions"]["us-east-1"])
 
 
 class TestSignalQuality:
@@ -95,23 +104,23 @@ class TestFallbackIntensity:
     def test_known_region_fallback(self) -> None:
         """Known region returns specific intensity."""
         intensity = _get_fallback_intensity("us-east-1")
-        assert intensity == 380.0
+        assert intensity == _US_EAST_1
 
     def test_known_country_fallback(self) -> None:
         """Region with known country code uses country default."""
-        # us-west-1 is not in regions, but US is in country_defaults
-        intensity = _get_fallback_intensity("us-west-1")
-        assert intensity == 230.0  # us-west-1 is in regions
+        # eastus (Azure) has no entry of its own; its zone is in the US.
+        intensity = _get_fallback_intensity("eastus")
+        assert intensity == float(_AVERAGES["country_defaults"]["US"])
 
     def test_global_fallback(self) -> None:
         """Unknown region returns global average."""
         intensity = _get_fallback_intensity("unknown-region-xyz")
-        assert intensity == 436.0  # Global average
+        assert intensity == _WORLD  # Global average
 
     def test_none_region_fallback(self) -> None:
         """None region returns global average."""
         intensity = _get_fallback_intensity(None)
-        assert intensity == 436.0
+        assert intensity == _WORLD
 
 
 class TestGetCarbonIntensityWithCache:
@@ -173,7 +182,7 @@ class TestGetCarbonIntensityWithCache:
                 api_key=None,
             )
 
-            assert result.intensity_gco2e_kwh == 380.0  # Regional average
+            assert result.intensity_gco2e_kwh == _US_EAST_1  # Regional average
             assert result.signal_quality == "blind"
 
     def test_none_region_returns_global(self) -> None:
@@ -189,7 +198,7 @@ class TestGetCarbonIntensityWithCache:
                 file_cache=file_cache,
             )
 
-            assert result.intensity_gco2e_kwh == 436.0
+            assert result.intensity_gco2e_kwh == _WORLD
             assert result.signal_quality == "unknown"
 
     def test_force_refresh_skips_cache(self) -> None:
@@ -208,7 +217,7 @@ class TestGetCarbonIntensityWithCache:
             )
 
             # Should get fallback, not cached value
-            assert result.intensity_gco2e_kwh == 380.0
+            assert result.intensity_gco2e_kwh == _US_EAST_1
             assert result.signal_quality == "blind"
 
 
@@ -234,7 +243,7 @@ class TestGetCarbonIntensityAPIFailure:
                     api_key="test-key",
                 )
 
-                assert result.intensity_gco2e_kwh == 380.0
+                assert result.intensity_gco2e_kwh == _US_EAST_1
                 assert result.signal_quality == "blind"
 
     def test_api_success_updates_caches(self) -> None:

@@ -79,7 +79,7 @@ with vetch.wrap(region="us-east-1") as ctx:
     response = client.chat.completions.create(...)
 
 # Manually export only expensive calls
-if ctx.event['estimated_cost_usd'] > 0.01:
+if (ctx.event['estimated_cost_usd'] or 0) > 0.01:  # None: no known price
     export_event_as_span(ctx.event, tracer=tracer)
 ```
 

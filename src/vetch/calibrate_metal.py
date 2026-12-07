@@ -1670,7 +1670,7 @@ def calibrate_apple_silicon(
 
         raw_records: list[dict[str, Any]] = []
         grid_failures = 0
-        for i, (spec, request_images) in enumerate(zip(grid, run_images)):
+        for i, (spec, request_images) in enumerate(zip(grid, run_images, strict=False)):
             text_tokens_total = 0
             output_tokens_total = 0
             t_start = time.monotonic() * 1000

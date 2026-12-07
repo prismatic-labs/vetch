@@ -21,8 +21,9 @@ import threading
 import time
 import warnings
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import Any, Literal
 
 # Window durations in seconds
 _WINDOW_SECONDS = {
@@ -62,6 +63,7 @@ class Budget:
         warn_at_pct: Percentage threshold for early warning (default 80%).
         alert_cooldown_seconds: Minimum seconds between alerts for the same
             budget+metric pair. Prevents flooding in runaway loops. Default 60s.
+            Going from the early warning to "exceeded" always alerts at once.
         tags_filter: Only apply to events matching these tags.
     """
 
@@ -81,12 +83,16 @@ class Budget:
     _alert_count: int = field(default=0, repr=False)
     _last_reset_at: float = field(default_factory=time.time, repr=False)
     _last_alert_at: dict[str, float] = field(default_factory=dict, repr=False)
+    # Metrics whose last alert was already "exceeded" (not just the early warning).
+    _alerted_exceeded: set[str] = field(default_factory=set, repr=False)
+    _unpriced_calls: int = field(default=0, repr=False)
 
     def reset(self) -> None:
         """Reset accumulated values and update timestamp."""
         self._accumulated_cost = 0.0
         self._accumulated_energy = 0.0
         self._accumulated_carbon = 0.0
+        self._unpriced_calls = 0
         self._last_reset_at = time.time()
 
 
@@ -139,6 +145,7 @@ def set_budget(
         warn_at_pct: Percentage at which to start warning (default 80%).
         alert_cooldown_seconds: Minimum seconds between alerts for the same
             budget+metric pair. Prevents flooding in runaway loops. Default 60s.
+            Going from the early warning to "exceeded" always alerts at once.
         tags_filter: Only apply to events with matching tags.
 
     Returns:
@@ -238,6 +245,7 @@ def check_budgets(
     energy_wh: float | None,
     carbon_g: float | None,
     tags: dict[str, str] | None = None,
+    unpriced: bool = False,
 ) -> tuple[bool, list[BudgetAlert]]:
     """Check all budgets against current values.
 
@@ -249,6 +257,8 @@ def check_budgets(
         energy_wh: Energy of this request.
         carbon_g: Carbon of this request.
         tags: Event tags for filtering.
+        unpriced: True if the call used tokens on a model with no known price. A
+            cost budget cannot see such a call, so it is counted and reported.
 
     Returns:
         Tuple of (any_exceeded, list of alerts).
@@ -281,6 +291,15 @@ def check_budgets(
             # Accumulate values (atomic under lock)
             if cost_usd is not None:
                 budget._accumulated_cost += cost_usd
+            elif unpriced and budget.cost_usd is not None:
+                budget._unpriced_calls += 1
+                if _add_warned_key(f"{budget.name}:unpriced"):
+                    logger.warning(
+                        "Budget '%s' limits cost, but a call used a model with no known "
+                        "price. Such calls do not count towards it; see unpriced_calls in "
+                        "get_budget_detail().",
+                        budget.name,
+                    )
             if energy_wh is not None:
                 budget._accumulated_energy += energy_wh
             if carbon_g is not None:
@@ -308,10 +327,17 @@ def check_budgets(
                     # Cooldown: skip if alert fired too recently
                     alert_key = f"{budget.name}:{metric}"
                     last_alert_time = budget._last_alert_at.get(alert_key, 0.0)
-                    if budget.alert_cooldown_seconds > 0 and (
-                        now - last_alert_time < budget.alert_cooldown_seconds
+                    escalated = exceeded and alert_key not in budget._alerted_exceeded
+                    if (
+                        not escalated
+                        and budget.alert_cooldown_seconds > 0
+                        and now - last_alert_time < budget.alert_cooldown_seconds
                     ):
                         continue
+                    if exceeded:
+                        budget._alerted_exceeded.add(alert_key)
+                    else:
+                        budget._alerted_exceeded.discard(alert_key)
 
                     alert = BudgetAlert(
                         budget_name=budget.name,
@@ -409,6 +435,7 @@ def get_budget_detail() -> dict[str, dict[str, Any]]:
             detail: dict[str, Any] = {
                 "window": b.window,
                 "alert_count": b._alert_count,
+                "unpriced_calls": b._unpriced_calls,
             }
             for metric, threshold, accumulated in [
                 ("cost_usd", b.cost_usd, b._accumulated_cost),

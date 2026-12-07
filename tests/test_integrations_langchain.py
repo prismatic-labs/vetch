@@ -340,22 +340,64 @@ class TestLangChainToolCapture:
         )
         assert ev["tool_call_count"] == 1
 
-    def test_double_instrumentation_warns_once(self, caplog):
-        pytest.importorskip("langchain_core")
-        pytest.importorskip("openai")
-        import openai  # noqa: F401
+    @pytest.mark.parametrize("is_async", [False, True], ids=["invoke", "ainvoke"])
+    @pytest.mark.parametrize("mode", ["handler only", "instrument", "wrap"])
+    def test_each_call_is_recorded_once(self, mode, is_async):
+        pytest.importorskip("langchain_openai")
+        httpx = pytest.importorskip("httpx")
+        import asyncio
+
+        from langchain_openai import ChatOpenAI
 
         import vetch
+        from vetch.emitter import BufferedEmitter, set_test_emitter
         from vetch.integrations.langchain import VetchCallbackHandler
 
-        vetch.instrument()
+        usage = {"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105}
+        message = {"role": "assistant", "content": "Hi"}
+        answer = {
+            "id": "x",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "gpt-4o",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "usage": usage,
+        }
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, json=answer))
+        handler = VetchCallbackHandler(region="us-east-1")
+        model = ChatOpenAI(
+            model="gpt-4o",
+            api_key="test",
+            http_client=httpx.Client(transport=transport),
+            http_async_client=httpx.AsyncClient(transport=transport),
+            callbacks=[handler],
+        )
+        emitter = BufferedEmitter()
+        set_test_emitter(emitter)
         try:
-            with caplog.at_level("WARNING", logger="vetch.integrations.langchain"):
-                VetchCallbackHandler(region="us-east-1")
-                VetchCallbackHandler(region="us-east-1")
-            assert any("duplicate events" in record.message for record in caplog.records)
+            if mode == "instrument":
+                vetch.instrument()
+
+
+            async def call_async() -> None:
+                if mode == "wrap":
+                    async with vetch.awrap():
+                        await model.ainvoke("hi")
+                else:
+                    await model.ainvoke("hi")
+
+            if is_async:
+                asyncio.run(call_async())
+            elif mode == "wrap":
+                with vetch.wrap():
+                    model.invoke("hi")
+            else:
+                model.invoke("hi")
         finally:
             vetch.uninstrument()
+            set_test_emitter(None)
+        assert [e["usage"]["text"]["input_tokens"] for e in emitter.events] == [100]
+        assert handler.call_count == (1 if mode == "handler only" else 0)
 
 
 class TestLangChainTask1Fixes:

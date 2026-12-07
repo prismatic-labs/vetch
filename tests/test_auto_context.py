@@ -8,6 +8,17 @@ from unittest.mock import Mock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _capture_vetch_events(caplog: pytest.LogCaptureFixture):
+    """Events are not propagated to the root logger, where caplog listens."""
+    import logging
+
+    emitter_logger = logging.getLogger("vetch.emitter")
+    emitter_logger.addHandler(caplog.handler)
+    yield
+    emitter_logger.removeHandler(caplog.handler)
+
+
 class TestAutoContextCreation:
     """Test automatic context creation when using instrument() without wrap()."""
 

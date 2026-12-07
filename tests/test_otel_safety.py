@@ -100,7 +100,8 @@ class TestOTLPConfiguration:
                 # Should succeed
                 assert result is True
                 assert otel.is_otlp_configured()
-                mock_start_worker.assert_called_once()
+                # The worker starts with the first event, not here.
+                mock_start_worker.assert_not_called()
                 mock_logger.info.assert_called()
 
     @patch("vetch.otel._start_export_worker")
@@ -222,6 +223,12 @@ class TestQueueBackpressure:
 
     def setup_method(self):
         """Reset state before each test."""
+        # No export worker may drain the queue while a test fills it: export_event_otlp
+        # starts one before it queues, and a worker that takes an event in between
+        # leaves room in a "full" queue. Stop any left by an earlier test, start none.
+        otel._shutdown_export_worker()
+        self._no_worker = patch("vetch.otel._start_export_worker")
+        self._no_worker.start()
         otel._otlp_configured = True
         otel._dropped_events_count = 0
         otel._last_drop_warning = 0.0
@@ -235,6 +242,7 @@ class TestQueueBackpressure:
 
     def teardown_method(self):
         """Cleanup after test."""
+        self._no_worker.stop()
         otel._otlp_configured = False
         otel._dropped_events_count = 0
 
@@ -275,6 +283,8 @@ class TestQueueBackpressure:
     @patch("time.monotonic")
     def test_dropped_events_rate_limited_logging(self, mock_monotonic, mock_logger):
         """Dropped events are logged with rate limiting."""
+        otel._dropped_events_count = 0
+        otel._last_drop_warning = 0.0
         # Mock monotonic time - start at a reasonable value
         mock_monotonic.return_value = 1000.0
 

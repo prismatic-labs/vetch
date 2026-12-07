@@ -90,15 +90,19 @@ class MemoryCache(Generic[T]):
 
             return entry.value, is_fresh
 
-    def set(self, key: str, value: T) -> None:
+    def set(self, key: str, value: T, age_seconds: float = 0.0) -> None:
         """Set a cached value (thread-safe).
 
         Args:
             key: The cache key.
             value: The value to cache.
+            age_seconds: How old the value already is. Pass it when copying a
+                value from another cache, so that copying does not make it new.
         """
         with self._lock:
-            self._cache[key] = CacheEntry(value=value, timestamp=time.monotonic())
+            self._cache[key] = CacheEntry(
+                value=value, timestamp=time.monotonic() - age_seconds
+            )
 
     def get_age(self, key: str) -> float | None:
         """Get the age of a cached entry in seconds (thread-safe).

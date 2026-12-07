@@ -37,7 +37,7 @@ def get_config() -> dict[str, Any]:
     """Return current Vetch configuration."""
     return {
         "region": os.environ.get("VETCH_REGION", "(not set)"),
-        "output": os.environ.get("VETCH_OUTPUT", "stderr"),
+        "output": os.environ.get("VETCH_OUTPUT", "none"),
         "default_pue": float(os.environ.get("VETCH_DEFAULT_PUE", "1.2")),
         "cache_mode": os.environ.get("VETCH_CACHE_MODE", "file"),
     }

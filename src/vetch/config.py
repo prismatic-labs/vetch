@@ -142,8 +142,8 @@ def set_advisory_thresholds(overrides: dict[str, dict[str, float]]) -> None:
     ``BABBLE-001``: ``min_avg_output_tokens`` (default 1500),
       ``high_avg_output_tokens`` (default 3000)
     ``STALL-001``: ``low_output_threshold`` (default 5 tokens)
-    ``ZOMBIE-001``: ``min_window`` (default 5), ``input_similarity`` (default 0.80),
-      ``output_cv`` (default 0.15)
+    ``ZOMBIE-001``: ``min_window`` (default 5), ``repeated_input_length`` (default
+      0.80; the old name ``input_similarity`` still works), ``output_cv`` (default 0.15)
     ``CTX-001``: ``min_window`` (default 8), ``growth_trigger`` (default 3.0),
       ``increase_trigger`` (default 0.70), ``ratio_trigger`` (default 4.0)
     ``EMPTY-001``: ``min_window`` (default 5), ``fraction_trigger`` (default 0.50)
@@ -648,6 +648,13 @@ def process_tags_single_pass(
 
     # SINGLE PASS: redact → filter → cardinality
     for key, value in tags.items():
+        # Tags are text. A UUID or a number is common and would otherwise make
+        # the event impossible to serialize, so it would be lost.
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            value = str(value)
+        key = str(key)
         # STEP 1: Redact sensitive values (if key is marked for redaction)
         if _redacted_tags and key in _redacted_tags and hmac_key:
             h = hmac.new(hmac_key, value.encode("utf-8"), hashlib.sha256)

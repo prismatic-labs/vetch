@@ -43,6 +43,11 @@ jobs:
             tests/test_capability_contract.py \
             tests/test_capability_properties.py
 
+      - name: Real clients still work, and are recorded, under instrumentation
+        env:
+          VETCH_REQUIRE_PROVIDER_SDKS: "1"
+        run: pytest -v --no-cov tests/test_real_sdk_clients.py tests/test_first_use.py
+
       - name: Note on failure
         if: failure()
         run: |

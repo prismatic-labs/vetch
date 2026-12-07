@@ -53,7 +53,9 @@ def _sdk_metrics(model: str, input_tokens: int, output_tokens: int, region_key: 
     grid_gco2 = _grid_intensity(region_key)
     energy_wh, *_ = calculate_energy(input_tokens, output_tokens, model)
     carbon_g, pue, *_ = calculate_carbon(energy_wh, grid_gco2, model=model)
-    cost_usd, *_ = calculate_cost(input_tokens, output_tokens, model)
+    list_cost, *_, billing_tier = calculate_cost(input_tokens, output_tokens, model)
+    # A model with no list price has no cost, which the page shows as such.
+    cost_usd = None if billing_tier == "none" else list_cost
     water_l = calculate_water(energy_wh, model=model)
     return {
         "energy_it_wh": energy_wh,

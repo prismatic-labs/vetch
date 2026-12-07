@@ -8,20 +8,39 @@ Supports:
 - Async messages (await client.messages.create)
 - Streaming messages (stream=True)
 - Async streaming messages (stream=True)
+- The streaming helper (client.messages.stream) and structured outputs
+  (client.messages.parse), sync and async
 """
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import threading
+import time
 import weakref
 from typing import TYPE_CHECKING, Any, cast
 from weakref import WeakKeyDictionary
 
+from vetch._instrumentation import (
+    HookedOriginal,
+    hook_method,
+    is_metered,
+    original_of,
+    report_not_hooked,
+)
 from vetch._stall import apply_stall_action, looks_like_param_mismatch
-from vetch.context import get_active_context
-from vetch.proxy import is_vetch_patched
+from vetch._streams import (
+    AsyncStreamMixin,
+    BaseStreamWrapper,
+    fail_open_metering,
+    is_async_callable,
+    meter_raw_response,
+    patch_init,
+    raw_response_mode,
+    restore_instance_method,
+)
+from vetch.compat import get_anthropic_version, warn_if_untested
+from vetch.context import get_active_context, mark_call_start
 
 if TYPE_CHECKING:
     from vetch.schema import Usage
@@ -31,6 +50,43 @@ logger = logging.getLogger(__name__)
 # Thread-safe per-client storage for original methods
 _client_originals: WeakKeyDictionary[Any, Any] = WeakKeyDictionary()
 _client_lock = threading.Lock()
+
+# messages.parse posts directly and messages.stream opens its own request, so
+# neither goes through create. Guarded by _client_lock.
+_parse_originals: WeakKeyDictionary[Any, Any] = WeakKeyDictionary()
+_stream_originals: WeakKeyDictionary[Any, Any] = WeakKeyDictionary()
+
+
+def _is_thinking_call(kwargs: dict[str, Any]) -> bool:
+    thinking = kwargs.get("thinking")
+    return isinstance(thinking, dict) and thinking.get("type") == "enabled"
+
+
+def _meter_result(result: Any, kwargs: dict[str, Any], stream_cls: Any) -> Any:
+    """Meter a Messages API call and return what the host should receive."""
+    is_stream = bool(kwargs.get("stream", False))
+
+    def observe(value: Any) -> Any:
+        if is_stream:
+            return stream_cls(
+                value,
+                model_hint=kwargs.get("model", "unknown"),
+                is_thinking=_is_thinking_call(kwargs),
+            )
+        _after_create(value, **kwargs)
+        return value
+
+    mode = raw_response_mode(kwargs)
+    if mode is not None:
+        # with_raw_response / with_streaming_response: the host gets the SDK's
+        # response object back, and Vetch meters what it parses to.
+        meter_raw_response(result, mode, observe, is_stream=is_stream)
+        return result
+    try:
+        return observe(result)
+    except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
+        logger.warning("vetch: could not meter the call (%s); continuing without tracking", e)
+        return result
 
 
 class _WeakMessagesWrapper:
@@ -52,6 +108,7 @@ class _WeakMessagesWrapper:
         messages = self._messages_ref()
         if messages is None:
             raise RuntimeError("Messages object was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[messages]
 
@@ -69,21 +126,9 @@ class _WeakMessagesWrapper:
         if rerouted and original_model and ctx is not None:
             ctx.attribution_model = original_model
 
-        is_stream = kwargs.get("stream", False)
-        thinking_param = kwargs.get("thinking", {})
-        is_thinking = (
-            isinstance(thinking_param, dict) and thinking_param.get("type") == "enabled"
-        )
-
         try:
             result = original(*bound_args, **kwargs)
-
-            if is_stream:
-                model_hint = kwargs.get("model", "unknown")
-                return StreamWrapper(result, model_hint=model_hint, is_thinking=is_thinking)
-
-            _after_create(result, *bound_args, **kwargs)
-            return result
+            return _meter_result(result, kwargs, StreamWrapper)
 
         except Exception as e:
             # Fail-open reroute: retry with original model on param mismatch.
@@ -97,13 +142,7 @@ class _WeakMessagesWrapper:
                 kwargs["model"] = original_model
                 try:
                     result = original(*bound_args, **kwargs)
-                    if is_stream:
-                        model_hint = kwargs.get("model", "unknown")
-                        return StreamWrapper(
-                            result, model_hint=model_hint, is_thinking=is_thinking
-                        )
-                    _after_create(result, *bound_args, **kwargs)
-                    return result
+                    return _meter_result(result, kwargs, StreamWrapper)
                 except Exception as fallback_err:
                     _on_create_error(fallback_err)
                     raise
@@ -124,6 +163,7 @@ class _WeakAsyncMessagesWrapper:
         messages = self._messages_ref()
         if messages is None:
             raise RuntimeError("Messages object was garbage collected")
+        mark_call_start()
 
         original = self._originals_dict[messages]
         bound_args = args if hasattr(original, "__self__") else (messages, *args)
@@ -138,21 +178,9 @@ class _WeakAsyncMessagesWrapper:
         if rerouted and original_model and ctx is not None:
             ctx.attribution_model = original_model
 
-        is_stream = kwargs.get("stream", False)
-        thinking_param = kwargs.get("thinking", {})
-        is_thinking = (
-            isinstance(thinking_param, dict) and thinking_param.get("type") == "enabled"
-        )
-
         try:
             result = await original(*bound_args, **kwargs)
-
-            if is_stream:
-                model_hint = kwargs.get("model", "unknown")
-                return AsyncStreamWrapper(result, model_hint=model_hint, is_thinking=is_thinking)
-
-            _after_create(result, *args, **kwargs)
-            return result
+            return _meter_result(result, kwargs, AsyncStreamWrapper)
 
         except Exception as e:
             # Fail-open reroute: retry with original model on param mismatch.
@@ -166,13 +194,7 @@ class _WeakAsyncMessagesWrapper:
                 kwargs["model"] = original_model
                 try:
                     result = await original(*bound_args, **kwargs)
-                    if is_stream:
-                        model_hint = kwargs.get("model", "unknown")
-                        return AsyncStreamWrapper(
-                            result, model_hint=model_hint, is_thinking=is_thinking
-                        )
-                    _after_create(result, *bound_args, **kwargs)
-                    return result
+                    return _meter_result(result, kwargs, AsyncStreamWrapper)
                 except Exception as fallback_err:
                     _on_create_error(fallback_err)
                     raise
@@ -225,10 +247,10 @@ def extract_usage(response: Any) -> tuple[Usage | None, int | None, int | None]:
             "Usage",
             {
                 "text": {
-                    "input_tokens": getattr(usage, "input_tokens", 0),
-                    "output_tokens": getattr(usage, "output_tokens", 0),
-                    "total_tokens": getattr(usage, "input_tokens", 0)
-                    + getattr(usage, "output_tokens", 0),
+                    "input_tokens": getattr(usage, "input_tokens", 0) or 0,
+                    "output_tokens": getattr(usage, "output_tokens", 0) or 0,
+                    "total_tokens": (getattr(usage, "input_tokens", 0) or 0)
+                    + (getattr(usage, "output_tokens", 0) or 0),
                 }
             },
         ),
@@ -269,69 +291,125 @@ def extract_model(response: Any) -> str:
     return getattr(response, "model", "unknown")
 
 
+@fail_open_metering
 def _after_create(result: Any, *args: Any, **kwargs: Any) -> None:
     """Hook called after messages.create.
 
     Captures metadata from the response into the active context.
     """
-    from vetch.wrapper import auto_context_for_instrumented_call
-
-    # Check if this is a streaming response
-    is_stream = kwargs.get("stream", False)
-
-    if is_stream:
-        # For streams, we can't auto-wrap here
+    if kwargs.get("stream", False):
         # Stream wrapper handles context creation
         return
+    _capture_message(result, kwargs)
+
+
+def _price_mode(usage: Any, server_tool_use: Any = None) -> dict[str, Any] | None:
+    """Speed, location, tier and web searches, as Anthropic's usage reports them."""
+    if usage is None:
+        return None
+    mode: dict[str, Any] = {}
+    for name in ("service_tier", "speed", "inference_geo"):
+        value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+        if isinstance(value, str) and value:
+            mode[name] = value
+    tools = server_tool_use if server_tool_use is not None else getattr(
+        usage, "server_tool_use", None
+    )
+    # Older SDKs keep fields they do not know about as plain dicts.
+    searches = (
+        tools.get("web_search_requests")
+        if isinstance(tools, dict)
+        else getattr(tools, "web_search_requests", None)
+    )
+    if isinstance(searches, int) and searches > 0:
+        mode["web_search_requests"] = searches
+    return mode or None
+
+
+def _capture_message(
+    message: Any,
+    kwargs: dict[str, Any],
+    *,
+    is_stream: bool = False,
+    complete: bool = True,
+    error: bool = False,
+    error_type: str | None = None,
+) -> None:
+    """Report one Anthropic ``Message`` to the active or an automatic context."""
+    from vetch.wrapper import auto_context_for_instrumented_call
 
     # Auto-create context if needed, or use existing manual wrap() context
     with auto_context_for_instrumented_call("anthropic"):
-        # Non-streaming: capture immediately
-        usage, cache_read, cache_create = extract_usage(result)
-        cache_create_1h = _extract_cache_creation_1h(getattr(result, "usage", None))
-        model = extract_model(result)
+        usage, cache_read, cache_create = extract_usage(message)
+        cache_create_1h = _extract_cache_creation_1h(getattr(message, "usage", None))
+        model = extract_model(message) if message is not None else "unknown"
+        if model == "unknown" and isinstance(kwargs.get("model"), str):
+            model = kwargs["model"]
 
-        # Extended Thinking auto-detection for non-streaming
-        thinking_param = kwargs.get("thinking", {})
-        if isinstance(thinking_param, dict) and thinking_param.get("type") == "enabled":
+        # Extended Thinking auto-detection
+        if _is_thinking_call(kwargs):
             model = model + "-thinking"
 
         # Extract visible chars (text blocks only; thinking blocks excluded).
         # Required for EMPTY-001 to fire on thinking-mode calls where output_tokens
         # includes hidden reasoning tokens but visible text may be near zero.
-        visible_chars = _extract_visible_chars(result)
-        finish_reason = _extract_stop_reason(result)
+        visible_chars = _extract_visible_chars(message)
+        finish_reason = _extract_stop_reason(message)
 
         ctx = get_active_context()
-        if ctx is not None:
-            if ctx.attribution_model:
-                model = ctx.attribution_model
+        if ctx is None:
+            return
+        if ctx.attribution_model:
+            model = ctx.attribution_model
 
-            from vetch.capabilities import (
-                extract_anthropic_tools_invoked,
-                merge_capability_capture,
+        from vetch.capabilities import (
+            extract_anthropic_tools_invoked,
+            merge_capability_capture,
+        )
+
+        invoked, tool_count = extract_anthropic_tools_invoked(message)
+        cap_kwargs = merge_capability_capture(
+            tools_invoked=invoked,
+            tool_call_count=tool_count,
+        )
+        warnings: list[str] = []
+        estimation_method: str | None = None
+        if not complete:
+            warnings.append(
+                "Stream ended before the provider finished; counts cover what was received."
             )
+            # Until message_delta arrives the snapshot's output count is a
+            # placeholder from message_start, so use the text if that is longer.
+            from vetch.calculation import estimate_tokens_from_chars
 
-            invoked, tool_count = extract_anthropic_tools_invoked(result)
-            cap_kwargs = merge_capability_capture(
-                tools_invoked=invoked,
-                tool_call_count=tool_count,
-            )
-            ctx.capture(
-                model=model,
-                provider="anthropic",
-                usage=usage,
-                is_stream=False,
-                complete=True,
-                cache_read_tokens=cache_read,
-                cache_creation_tokens=cache_create,
-                cache_creation_1h_tokens=cache_create_1h,
-                visible_output_chars=visible_chars,
-                finish_reason=finish_reason,
-                **cap_kwargs,
-            )
+            estimate = estimate_tokens_from_chars(visible_chars or 0)
+            text_usage = usage.get("text") if usage else None
+            if text_usage and estimate > text_usage["output_tokens"]:
+                text_usage["output_tokens"] = estimate
+                text_usage["total_tokens"] = text_usage["input_tokens"] + estimate
+                estimation_method = "char_ratio"
+        ctx.capture(
+            model=model,
+            provider="anthropic",
+            usage=usage,
+            is_stream=is_stream,
+            complete=complete,
+            error=error,
+            error_type=error_type,
+            warnings=warnings,
+            accumulated_chars=(visible_chars or 0) if is_stream else 0,
+            cache_read_tokens=cache_read,
+            cache_creation_tokens=cache_create,
+            cache_creation_1h_tokens=cache_create_1h,
+            visible_output_chars=visible_chars,
+            usage_estimation_method=estimation_method,
+            finish_reason=finish_reason,
+            price_mode=_price_mode(getattr(message, "usage", None)),
+            **cap_kwargs,
+        )
 
 
+@fail_open_metering
 def _on_create_error(error: BaseException) -> None:
     """Hook called when messages.create fails."""
     from vetch.wrapper import auto_context_for_instrumented_call
@@ -349,7 +427,7 @@ def _on_create_error(error: BaseException) -> None:
             )
 
 
-class StreamWrapper:
+class StreamWrapper(BaseStreamWrapper):
     """Wrapper for Anthropic streaming responses.
 
     Counts characters without accumulating content.
@@ -359,65 +437,28 @@ class StreamWrapper:
     def __init__(
         self, stream: Any, model_hint: str = "unknown", is_thinking: bool = False
     ) -> None:
-        self._stream = stream
-        self._accumulated_chars = 0
+        super().__init__(stream)
         # Non-whitespace count. This matches _extract_visible_chars without
         # storing streamed output content.
         self._visible_chars = 0
+        self._price_mode: dict[str, Any] | None = None
         self._model = "unknown"
         self._model_hint = model_hint
         self._is_thinking = is_thinking
         self._input_tokens = 0
         self._output_tokens = 0
+        self._output_reported = False
         self._cache_read_tokens: int | None = None
         self._cache_creation_tokens: int | None = None
         self._cache_creation_1h_tokens: int | None = None
-        self._complete = False
-        self._error = False
-        self._error_type: str | None = None
         self._stop_reason: str | None = None
-        self._captured = False
         self._stream_tool_names: list[str] = []
-
-        # Tier 1: tiktoken buffered counting (~100-char buffer reduces encode() call frequency)
-        from vetch.calculation import _get_tiktoken_encoding
-
-        self._tiktoken_enc = _get_tiktoken_encoding(model_hint)
-        self._tik_token_count = 0
-        self._tik_buffer = ""  # flushed every ~100 chars
-
-        # Tier 2: script-aware char counting (only first _SCRIPT_SAMPLE_LIMIT chars sampled)
-        self._hiragana_katakana_chars = 0  # \u3040-\u30ff
-        self._cjk_ideograph_chars = 0  # \u4e00-\u9fff
-        self._hangul_chars = 0  # \uac00-\ud7a3
-        self._script_sample_chars = 0  # chars seen during sampling window
-
-    def __iter__(self) -> StreamWrapper:
-        return self
-
-    def __next__(self) -> Any:
-        try:
-            chunk = next(self._stream)
-            self._process_chunk(chunk)
-            return chunk
-        except StopIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
+        self._init_text_meter(model_hint)
 
     def _process_chunk(self, chunk: Any) -> None:
         # Anthropic chunks are events: message_start, content_block_delta, message_delta, etc.
 
         event_type = getattr(chunk, "type", "")
-
-        from vetch.capabilities import accumulate_anthropic_stream_tool_use
-
-        accumulate_anthropic_stream_tool_use(self._stream_tool_names, chunk)
 
         if event_type == "message_start":
             msg = getattr(chunk, "message", None)
@@ -425,93 +466,92 @@ class StreamWrapper:
                 self._model = getattr(msg, "model", "unknown")
                 if self._is_thinking:
                     self._model = self._model + "-thinking"
-                usage = getattr(msg, "usage", None)
-                if usage:
-                    self._input_tokens += getattr(usage, "input_tokens", 0)
-                    # Extract cache tokens if present
-                    cache_read = getattr(usage, "cache_read_input_tokens", None)
-                    cache_create = getattr(usage, "cache_creation_input_tokens", None)
-                    if cache_read is not None:
-                        self._cache_read_tokens = cache_read
-                    if cache_create is not None:
-                        self._cache_creation_tokens = cache_create
-                    cache_create_1h = _extract_cache_creation_1h(usage)
-                    if cache_create_1h is not None:
-                        self._cache_creation_1h_tokens = cache_create_1h
+                self._update_usage(getattr(msg, "usage", None))
+
+        elif event_type == "message_delta":
+            usage = getattr(chunk, "usage", None)
+            self._update_usage(usage)
+            output_tokens = getattr(usage, "output_tokens", None)
+            if isinstance(output_tokens, int):
+                # Cumulative for the message, not an increment (the SDK's own
+                # accumulate_event assigns it too).
+                self._output_tokens = output_tokens
+                self._output_reported = True
+            delta = getattr(chunk, "delta", None)
+            if delta:
+                stop_reason = getattr(delta, "stop_reason", None)
+                if isinstance(stop_reason, str):
+                    self._stop_reason = stop_reason
 
         elif event_type == "content_block_delta":
             delta = getattr(chunk, "delta", None)
             if delta:
                 text = getattr(delta, "text", "")
                 if text:
-                    self._accumulated_chars += len(text)
                     self._visible_chars += sum(1 for c in text if not c.isspace())
-                    if self._tiktoken_enc is not None:
-                        # Tier 1: buffer chunks; encode when buffer reaches ~100 chars
-                        self._tik_buffer += text
-                        if len(self._tik_buffer) >= 100:
-                            self._tik_token_count += len(
-                                self._tiktoken_enc.encode(self._tik_buffer)
-                            )
-                            self._tik_buffer = ""
-                    else:
-                        # Tier 2: sample only the first _SCRIPT_SAMPLE_LIMIT chars
-                        from vetch.calculation import _SCRIPT_SAMPLE_LIMIT
+                    self._meter_text(text)
 
-                        if self._script_sample_chars < _SCRIPT_SAMPLE_LIMIT:
-                            for ch in text:
-                                cp = ord(ch)
-                                if 0x3040 <= cp <= 0x30FF:
-                                    self._hiragana_katakana_chars += 1
-                                elif 0x4E00 <= cp <= 0x9FFF:
-                                    self._cjk_ideograph_chars += 1
-                                elif 0xAC00 <= cp <= 0xD7A3:
-                                    self._hangul_chars += 1
-                            self._script_sample_chars += len(text)
+        from vetch.capabilities import accumulate_anthropic_stream_tool_use
 
-        elif event_type == "message_delta":
-            delta = getattr(chunk, "delta", None)
-            if delta:
-                stop_reason = getattr(delta, "stop_reason", None)
-                if isinstance(stop_reason, str):
-                    self._stop_reason = stop_reason
-            usage = getattr(chunk, "usage", None)
-            if usage:
-                self._output_tokens += getattr(usage, "output_tokens", 0)
+        accumulate_anthropic_stream_tool_use(self._stream_tool_names, chunk)
+
+    def _update_usage(self, usage: Any) -> None:
+        """Take the input-side counts an event reports, ignoring absent ones."""
+        if not usage:
+            return
+        input_tokens = getattr(usage, "input_tokens", None)
+        if isinstance(input_tokens, int):
+            self._input_tokens = input_tokens
+        cache_read = getattr(usage, "cache_read_input_tokens", None)
+        if cache_read is not None:
+            self._cache_read_tokens = cache_read
+        cache_create = getattr(usage, "cache_creation_input_tokens", None)
+        if cache_create is not None:
+            self._cache_creation_tokens = cache_create
+        cache_create_1h = _extract_cache_creation_1h(usage)
+        if cache_create_1h is not None:
+            self._cache_creation_1h_tokens = cache_create_1h
+        # Later events repeat or update these; keep the latest of each.
+        mode = _price_mode(usage)
+        if mode:
+            self._price_mode = {**(self._price_mode or {}), **mode}
 
     def _capture_to_context(self) -> None:
         if self._captured:
             return
         self._captured = True
 
-        from vetch.calculation import _detect_content_type_hint
         from vetch.wrapper import auto_context_for_instrumented_call
 
-        # Flush any remaining tiktoken buffer
-        if self._tiktoken_enc is not None and self._tik_buffer:
-            self._tik_token_count += len(self._tiktoken_enc.encode(self._tik_buffer))
-            self._tik_buffer = ""
+        self._flush_text_meter()
+
+        warnings = self._stream_warnings()
+        output_tokens = self._output_tokens
+        estimation_method: str | None = None
+        if not self._output_reported and self._accumulated_chars > 0:
+            # The stream stopped before message_delta, the only event that
+            # reports output tokens. Count what arrived instead of recording 0.
+            if self._tik_token_count > 0:
+                output_tokens, estimation_method = self._tik_token_count, "tiktoken"
+            else:
+                from vetch.calculation import estimate_tokens_from_chars
+
+                output_tokens = estimate_tokens_from_chars(
+                    self._accumulated_chars, self._content_type_hint()
+                )
+                estimation_method = "char_ratio"
+            warnings.append(
+                "Anthropic had not reported output tokens when the stream ended; "
+                f"output estimated from {self._accumulated_chars} received characters."
+            )
 
         final_usage = {
             "text": {
                 "input_tokens": self._input_tokens,
-                "output_tokens": self._output_tokens,
-                "total_tokens": self._input_tokens + self._output_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": self._input_tokens + output_tokens,
             }
         }
-
-        content_type_hint = (
-            "en"
-            if self._tiktoken_enc is not None
-            else _detect_content_type_hint(
-                self._hiragana_katakana_chars,
-                self._cjk_ideograph_chars,
-                self._hangul_chars,
-                self._script_sample_chars,
-            )
-        )
-
-        ctx = get_active_context()
 
         from vetch.capabilities import finalize_anthropic_stream_tools, merge_capability_capture
 
@@ -524,14 +564,15 @@ class StreamWrapper:
             tools_invoked=invoked,
             tool_call_count=tool_count,
         )
-        model = self._model
-        if ctx is not None and ctx.attribution_model:
-            model = ctx.attribution_model
 
-        if ctx is not None:
-            # Manual wrap() is active — capture to it; it emits on exit
+        # Uses the enclosing wrap() if there is one, otherwise an auto-context
+        # that emits as soon as this block ends.
+        with auto_context_for_instrumented_call("anthropic"):
+            ctx = get_active_context()
+            if ctx is None:
+                return
             ctx.capture(
-                model=model,
+                model=ctx.attribution_model or self._model,
                 provider="anthropic",
                 usage=final_usage,  # type: ignore[arg-type]
                 is_stream=True,
@@ -540,157 +581,164 @@ class StreamWrapper:
                 complete=self._complete,
                 error=self._error,
                 error_type=self._error_type,
+                warnings=warnings,
                 cache_read_tokens=self._cache_read_tokens,
                 cache_creation_tokens=self._cache_creation_tokens,
                 cache_creation_1h_tokens=self._cache_creation_1h_tokens,
                 accumulated_tik_tokens=self._tik_token_count,
-                content_type_hint=content_type_hint,
+                content_type_hint=self._content_type_hint(),
+                price_mode=self._price_mode,
+                usage_estimation_method=estimation_method,
                 finish_reason=self._stop_reason,
                 **cap_kwargs,
             )
-            return
-
-        # Instrumented mode (no manual wrap()) — create auto-context at stream completion
-        with auto_context_for_instrumented_call("anthropic"):
-            ctx = get_active_context()
-            if ctx is not None:
-                model = self._model
-                if ctx.attribution_model:
-                    model = ctx.attribution_model
-                ctx.capture(
-                    model=model,
-                    provider="anthropic",
-                    usage=final_usage,  # type: ignore[arg-type]
-                    is_stream=True,
-                    accumulated_chars=self._accumulated_chars,
-                    visible_output_chars=self._visible_chars,
-                    complete=self._complete,
-                    error=self._error,
-                    error_type=self._error_type,
-                    cache_read_tokens=self._cache_read_tokens,
-                    cache_creation_tokens=self._cache_creation_tokens,
-                    cache_creation_1h_tokens=self._cache_creation_1h_tokens,
-                    accumulated_tik_tokens=self._tik_token_count,
-                    content_type_hint=content_type_hint,
-                    finish_reason=self._stop_reason,
-                    **cap_kwargs,
-                )
-        # auto-context exits here → event emitted
-
-    def __enter__(self) -> StreamWrapper:
-        return self
-
-    def __exit__(
-        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: Any
-    ) -> None:
-        if exc_type is not None:
-            self._error = True
-            self._error_type = exc_type.__name__
-        self._capture_to_context()
-        close = getattr(self._stream, "close", None)
-        if close:
-            close()
 
 
-class AsyncStreamWrapper(StreamWrapper):
+class AsyncStreamWrapper(AsyncStreamMixin, StreamWrapper):  # type: ignore[misc]
     """Async wrapper for Anthropic streaming responses."""
 
-    def __aiter__(self) -> AsyncStreamWrapper:
-        return self
 
-    async def __anext__(self) -> Any:
+class _StreamManagerBase:
+    """Meters ``client.messages.stream(...)``.
+
+    The helper opens the request when its context is entered and hands the host
+    an SDK ``MessageStream``, which keeps its own running snapshot of the
+    message. Vetch leaves that object untouched and reads the snapshot's usage
+    when the context closes.
+    """
+
+    def __init__(self, manager: Any, kwargs: dict[str, Any]) -> None:
+        self._manager = manager
+        self._kwargs = kwargs
+        self._message_stream: Any = None
+        self._call_started_at = time.perf_counter()
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "_manager":
+            raise AttributeError(name)
+        return getattr(self._manager, name)
+
+    @fail_open_metering
+    def _record(self, exc_type: type[BaseException] | None) -> None:
+        if self._message_stream is None:
+            return
         try:
-            chunk = await self._stream.__anext__()
-            self._process_chunk(chunk)
-            return chunk
-        except StopAsyncIteration:
-            self._complete = True
-            self._capture_to_context()
-            raise
-        except Exception as e:
-            self._error = True
-            self._error_type = type(e).__name__
-            self._capture_to_context()
-            raise
-
-    async def __aenter__(self) -> AsyncStreamWrapper:
-        return self
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: Any,
-    ) -> None:
-        if exc_type is not None:
-            self._error = True
-            self._error_type = exc_type.__name__
-        self._capture_to_context()
-
-        close = getattr(self._stream, "close", None)
-        if close:
-            try:
-                if hasattr(close, "__await__"):
-                    await close()
-                else:
-                    close()
-            except Exception:
-                pass
-
-
-def _wrapped_create(original: Any) -> Any:
-    """Create wrapped version of messages.create."""
-    import inspect
-
-    if inspect.iscoroutinefunction(original):
-
-        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-            is_stream = kwargs.get("stream", False)
-            thinking_param = kwargs.get("thinking", {})
-            is_thinking = (
-                isinstance(thinking_param, dict) and thinking_param.get("type") == "enabled"
-            )
-            try:
-                result = await original(*args, **kwargs)
-                if is_stream:
-                    model_hint = kwargs.get("model", "unknown")
-                    return AsyncStreamWrapper(
-                        result, model_hint=model_hint, is_thinking=is_thinking
-                    )
-                _after_create(result, *args, **kwargs)
-                return result
-            except Exception as e:
-                _on_create_error(e)
-                raise
-
-        async_wrapper.vetch_patched = True  # type: ignore[attr-defined]
-        async_wrapper._vetch_original = original  # type: ignore[attr-defined]
-        return async_wrapper
-
-    def wrapper(*args: Any, **kwargs: Any) -> Any:
-        is_stream = kwargs.get("stream", False)
-        thinking_param = kwargs.get("thinking", {})
-        is_thinking = (
-            isinstance(thinking_param, dict) and thinking_param.get("type") == "enabled"
+            message = self._message_stream.current_message_snapshot
+        except AssertionError:
+            message = None  # Nothing was received.
+        mark_call_start(self._call_started_at)
+        stop_reason = _extract_stop_reason(message) if message is not None else None
+        failed = exc_type is not None and issubclass(exc_type, Exception)
+        _capture_message(
+            message,
+            self._kwargs,
+            is_stream=True,
+            complete=stop_reason is not None and not failed,
+            error=failed,
+            error_type=exc_type.__name__ if failed and exc_type is not None else None,
         )
+
+
+class _StreamManager(_StreamManagerBase):
+    def __enter__(self) -> Any:
+        self._call_started_at = time.perf_counter()
         try:
-            result = original(*args, **kwargs)
-            if is_stream:
-                model_hint = kwargs.get("model", "unknown")
-                return StreamWrapper(result, model_hint=model_hint, is_thinking=is_thinking)
-            _after_create(result, *args, **kwargs)
-            return result
+            self._message_stream = self._manager.__enter__()
         except Exception as e:
             _on_create_error(e)
             raise
+        return self._message_stream
 
-    wrapper.vetch_patched = True  # type: ignore[attr-defined]
-    wrapper._vetch_original = original  # type: ignore[attr-defined]
-    return wrapper
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: Any
+    ) -> Any:
+        self._record(exc_type)
+        return self._manager.__exit__(exc_type, exc_val, exc_tb)
+
+
+class _AsyncStreamManager(_StreamManagerBase):
+    async def __aenter__(self) -> Any:
+        self._call_started_at = time.perf_counter()
+        try:
+            self._message_stream = await self._manager.__aenter__()
+        except Exception as e:
+            _on_create_error(e)
+            raise
+        return self._message_stream
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: Any
+    ) -> Any:
+        self._record(exc_type)
+        return await self._manager.__aexit__(exc_type, exc_val, exc_tb)
+
+
+class _WeakMessagesStreamWrapper:
+    """Wrapper for ``messages.stream``, which is a plain function on both clients."""
+
+    __slots__ = ("_messages_ref", "_originals_dict", "vetch_patched", "_vetch_original")
+
+    def __init__(self, messages: Any, originals_dict: WeakKeyDictionary[Any, Any]) -> None:
+        self._messages_ref = weakref.ref(messages)
+        self._originals_dict = originals_dict
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        messages = self._messages_ref()
+        if messages is None:
+            raise RuntimeError("Messages object was garbage collected")
+        mark_call_start()
+        original = self._originals_dict[messages]
+
+        from vetch.capabilities import stage_request_tools
+
+        stage_request_tools("anthropic", kwargs)
+        ctx = get_active_context()
+        rerouted, original_model = apply_stall_action(kwargs, ctx)
+        if rerouted and original_model and ctx is not None:
+            ctx.attribution_model = original_model
+
+        manager = original(messages, *args, **kwargs)
+        if hasattr(manager, "__aenter__"):
+            return _AsyncStreamManager(manager, kwargs)
+        return _StreamManager(manager, kwargs)
+
+
+def _patched_methods() -> tuple[tuple[str, WeakKeyDictionary[Any, Any]], ...]:
+    return (
+        ("create", _client_originals),
+        ("parse", _parse_originals),
+        ("stream", _stream_originals),
+    )
+
+
+def _wrapper_for(method_name: str, original: Any) -> Any:
+    """The wrapper class that records this method."""
+    if method_name == "stream":
+        return _WeakMessagesStreamWrapper
+    return _WeakAsyncMessagesWrapper if is_async_callable(original) else _WeakMessagesWrapper
+
+
+def hook_methods(module_name: str, module: Any) -> None:
+    """Hook the resource classes in ``module`` (see ``vetch._instrumentation``)."""
+    for class_name in ("Messages", "AsyncMessages"):
+        for method_name, _ in _patched_methods():
+            hook_method(
+                getattr(module, class_name, None), method_name, _metered_call(method_name)
+            )
+
+
+def _metered_call(method_name: str) -> Any:
+    def metered(resource: Any, original: Any) -> Any:
+        return _wrapper_for(method_name, original)(resource, HookedOriginal(resource, original))
+
+    return metered
 
 
 def patch_anthropic_client(client: Any) -> bool:
     """Patch an Anthropic client instance.
+
+    The fallback for a client whose classes ``hook_methods`` did not find. Methods
+    that are recorded already are left alone.
 
     Thread-safe. Each client's original method is stored separately.
 
@@ -698,45 +746,24 @@ def patch_anthropic_client(client: Any) -> bool:
         client: Anthropic client instance.
 
     Returns:
-        True if patching succeeded, False otherwise.
+        True if the client's calls are recorded, False otherwise.
     """
     try:
         messages = getattr(client, "messages", None)
-        if messages is None:
+        if getattr(messages, "create", None) is None:
             return False
 
-        create = getattr(messages, "create", None)
-        if create is None:
-            return False
-
-        if is_vetch_patched(create):
-            return True
-
-        # Thread-safe: store original per-client before patching
         with _client_lock:
-            # Double-check inside lock
-            if is_vetch_patched(getattr(messages, "create", None)):
-                return True
-
-            # Store unbound function to avoid circular reference
-            # Bound methods hold a reference to the object, preventing garbage collection
-            _client_originals[messages] = (
-                create.__func__ if hasattr(create, "__func__") else create
-            )
-
-            # Apply patch using weak reference wrapper to avoid GC cycles
-            import inspect
-            wrapper: Any
-            if inspect.iscoroutinefunction(create):
-                wrapper = _WeakAsyncMessagesWrapper(messages, _client_originals)
-            else:
-                wrapper = _WeakMessagesWrapper(messages, _client_originals)
-
-            wrapper.vetch_patched = True
-            wrapper._vetch_original = _client_originals[messages]
-            messages.create = wrapper
-
-        logger.debug("Anthropic client patched successfully")
+            for method_name, originals in _patched_methods():
+                method = getattr(messages, method_name, None)
+                if method is None or is_metered(method):
+                    continue
+                original = original_of(method)
+                originals[messages] = original
+                wrapper = _wrapper_for(method_name, original)(messages, originals)
+                wrapper.vetch_patched = True
+                wrapper._vetch_original = original
+                setattr(messages, method_name, wrapper)
         return True
 
     except Exception as e:
@@ -761,16 +788,10 @@ def unpatch_anthropic_client(client: Any) -> bool:
             return False
 
         with _client_lock:
-            original = _client_originals.pop(messages, None)
-            if original is None:
-                return True
-
-            # Restore original (may be unbound function or direct method)
-            if hasattr(original, "__get__"):
-                # Unbound function - bind it back to the object
-                messages.create = original.__get__(messages, type(messages))
-            else:
-                messages.create = original
+            for method_name, originals in _patched_methods():
+                original = originals.pop(messages, None)
+                if original is not None:
+                    restore_instance_method(messages, method_name, original)
 
         logger.debug("Anthropic client unpatched successfully")
         return True
@@ -778,17 +799,6 @@ def unpatch_anthropic_client(client: Any) -> bool:
     except Exception as e:
         logger.warning(f"Failed to unpatch Anthropic client: {e}")
         return False
-
-
-def detect_anthropic_client() -> Any | None:
-    """Detect default Anthropic client."""
-    import sys
-
-    if "anthropic" not in sys.modules:
-        return None
-
-    # Anthropic doesn't have a global default client easily accessible
-    return None
 
 
 # Track if module is instrumented
@@ -818,36 +828,22 @@ def instrument_anthropic_module() -> bool:
         return False
 
     try:
-        import anthropic  # type: ignore[import-not-found]
+        # Not an import statement: see instrument_openai_module.
+        anthropic: Any = sys.modules["anthropic"]
 
-        # Store original __init__ for later restoration
-        _original_anthropic_init = anthropic.Anthropic.__init__
-
-        def patched_init(self: Any, *args: Any, **kwargs: Any) -> None:
-            _original_anthropic_init(self, *args, **kwargs)
-            # Auto-patch this client instance
-            with contextlib.suppress(Exception):
-                patch_anthropic_client(self)
-
-        anthropic.Anthropic.__init__ = patched_init  # type: ignore[method-assign]
-
-        # Also patch AsyncAnthropic if available
+        _original_anthropic_init = patch_init(anthropic.Anthropic, patch_anthropic_client)
         if hasattr(anthropic, "AsyncAnthropic"):
-            _original_async_anthropic_init = anthropic.AsyncAnthropic.__init__
-
-            def patched_async_init(self: Any, *args: Any, **kwargs: Any) -> None:
-                _original_async_anthropic_init(self, *args, **kwargs)
-                with contextlib.suppress(Exception):
-                    patch_anthropic_client(self)
-
-            anthropic.AsyncAnthropic.__init__ = patched_async_init  # type: ignore[method-assign]
+            _original_async_anthropic_init = patch_init(
+                anthropic.AsyncAnthropic, patch_anthropic_client
+            )
 
         _module_instrumented = True
+        warn_if_untested(get_anthropic_version())
         logger.debug("Anthropic module instrumented")
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to instrument Anthropic module: {e}")
+        report_not_hooked("anthropic", e)
         return False
 
 
@@ -870,14 +866,14 @@ def uninstrument_anthropic_module() -> bool:
         return True
 
     try:
-        import anthropic
+        import anthropic  # type: ignore[import-not-found]
 
         # Atomic: restore per-client methods first, then __init__
         with _client_lock:
-            for messages, original_create in list(_client_originals.items()):
-                with contextlib.suppress(Exception):
-                    messages.create = original_create
-            _client_originals.clear()
+            for method_name, originals in _patched_methods():
+                for messages, original in list(originals.items()):
+                    restore_instance_method(messages, method_name, original)
+                originals.clear()
 
         if _original_anthropic_init is not None:
             anthropic.Anthropic.__init__ = _original_anthropic_init  # type: ignore[method-assign]

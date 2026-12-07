@@ -7,7 +7,7 @@ development setup, testing, and the contribution process.
 
 ### Prerequisites
 
-- Python 3.9+
+- Python 3.10+
 - Git
 
 ### Installation
@@ -127,7 +127,7 @@ chore(deps): update ruff to v0.5.0
 - **Linter**: ruff check
 - **Type checker**: mypy --strict
 - **Line length**: 100 characters
-- **Python version**: 3.9+ compatible syntax
+- **Python version**: 3.10+ compatible syntax
 
 ## Architecture
 

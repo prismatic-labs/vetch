@@ -204,6 +204,10 @@ class TestConfigureLogging:
         """HTTP URL with VETCH_ENABLE_REMOTE=true enables HTTP handler."""
         import logging
 
+        from vetch.emitter import HttpHandler
+
+        before = set(logging.getLogger("vetch.emitter").handlers)
+
         original_output = os.environ.get("VETCH_OUTPUT")
         original_enable = os.environ.get("VETCH_ENABLE_REMOTE")
         original_handlers_count = len(logging.getLogger("vetch.emitter").handlers)
@@ -217,6 +221,10 @@ class TestConfigureLogging:
             # Should have added an HTTP handler
             logger = logging.getLogger("vetch.emitter")
             assert len(logger.handlers) >= original_handlers_count
+            assert any(
+                isinstance(h, HttpHandler) and h.url == "https://example.com/collect"
+                for h in logger.handlers
+            )
         finally:
             if original_output:
                 os.environ["VETCH_OUTPUT"] = original_output
@@ -227,6 +235,14 @@ class TestConfigureLogging:
             else:
                 os.environ.pop("VETCH_ENABLE_REMOTE", None)
             _configure_logging()
+            # Reconfiguring keeps HTTP handlers, so take this one off: otherwise
+            # every later test's events queue up for example.com.
+            logger = logging.getLogger("vetch.emitter")
+            for h in set(logger.handlers) - before:
+                if isinstance(h, HttpHandler):
+                    logger.removeHandler(h)
+                    _discard_queue(h)
+                    h.close()
 
     def test_configure_stderr_fallback(self) -> None:
         """Test _configure_logging can be called to stderr."""
@@ -295,3 +311,16 @@ class TestConfigureLogging:
             else:
                 os.environ.pop("VETCH_OUTPUT", None)
             _configure_logging()
+
+
+def _discard_queue(handler: object) -> None:
+    """Drop whatever an HttpHandler has queued, so closing it sends nothing."""
+    import queue as queue_module
+
+    work = handler._queue  # type: ignore[attr-defined]
+    while True:
+        try:
+            work.get_nowait()
+        except queue_module.Empty:
+            return
+        work.task_done()

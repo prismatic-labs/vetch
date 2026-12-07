@@ -1,12 +1,15 @@
 # Vetch Quickstart
 
-Stop runaway LLM inference. One import — all calls tracked, waste detected, spend attributed.
+Stop runaway LLM inference. One call to `vetch.instrument()` observes every call to a supported LLM client, flags waste and attributes spend.
 
 ## Install
 
 ```bash
-pip install vetch
+pip install "vetch[openai]"   # or vetch[anthropic], vetch[genai], vetch[vertexai], vetch[ollama]
+export OPENAI_API_KEY=sk-...   # the example below calls OpenAI
 ```
+
+The extras install the provider's SDK. Plain `pip install vetch` installs Vetch alone.
 
 ## Instrument (One Line)
 
@@ -16,6 +19,9 @@ import vetch
 # Call at the top of your entry point. Instruments all LLM clients automatically.
 vetch.instrument(region="us-east-1", tags={"service": "chat-api"})
 
+# Optional: keep call metadata (never prompts) in ~/.vetch/usage.db, for `vetch audit`.
+vetch.configure_storage()
+
 # Now use any LLM client normally — no other changes needed.
 import openai
 client = openai.OpenAI()
@@ -23,16 +29,17 @@ response = client.chat.completions.create(
     model="gpt-4o",
     messages=[{"role": "user", "content": "Hello"}]
 )
-# Every call is now tracked: cost, energy, carbon, and waste advisory signals.
+# Each call is now observed: cost, energy, carbon, and waste advisory signals.
+# Nothing is kept after the process ends unless storage is on (see above).
 ```
 
 Works with: **OpenAI**, **Anthropic**, **Azure OpenAI**, **Vertex AI**, and any OpenAI-compatible endpoint (Ollama, vLLM, OpenRouter).
 
-Non-blocking and fail-open — if Vetch fails for any reason, your LLM calls continue normally.
+Exports, storage writes and live grid data are handled on background threads, so they don't add to your call's latency. Vetch is fail-open: if it fails for any reason, your LLM calls continue normally.
 
 ## Detect Waste
 
-After letting Vetch observe real traffic, run the audit:
+After letting Vetch observe real traffic, run the audit. It reads the calls kept by `vetch.configure_storage()`:
 
 ```bash
 vetch audit              # last 7 days of stored metadata
@@ -40,27 +47,26 @@ vetch audit --window 24h # shorter window
 vetch audit --format json
 ```
 
-**Example output:**
+**Example output** (an excerpt, from 20 stalled calls to `gpt-4o`):
 
 ```
-[CRITICAL] STALL-001 — Stalled agent loop
-  Session: chat-api · prod
-  Calls in window: 20  |  Low-output calls: 17 (85%)  |  Input similarity: 70%
-  Est. cost of stalled calls: $8.20  →  set_stall_action("kill")
+[WARNING] STALL-001 [security signal] - Agentic Stall Detected
+Scope: session:67329baa-...
+Confidence: high
+Description: 20 of last 20 calls produced <5 output tokens (100% of window), and 100%
+had the same input length. This suggests a stalled agentic loop ...
+Observed avoidable cost: $0.09
+Action: Inspect the affected session, then consider warn -> kill or reroute only after
+confirming the low-output loop is not expected behaviour.
 
-[WARNING]  CACHE-001 — Prompt caching opportunity
-  Session: document-qa · prod
-  Calls with identical input tokens: 142 of 200 (71%)
-  Potential saving: up to 90% on input tokens  →  enable cache_control
-
-[INFO]     RAG-001 — RAG bloat
-  Session: enterprise-chat · prod
-  Avg input:output ratio: 82:1  →  tighten relevance threshold on retriever
-
-Session summary: 1,842 requests · 2,847,000 tokens
+[WARNING] CACHE-002 - Prompt caching opportunity not used
+Scope: session:67329baa-...
+Confidence: high
+Description: 100% of requests share identical input token counts, but 100% of recent
+calls had no cache reads. ...
 ```
 
-Vetch observes metadata only — model, token counts, latency, region, and tags. It never reads prompts or completions.
+Vetch never stores or sends prompt or response text. It reads the model, token counts, latency, region and tags, and counts the characters of each response to estimate usage and spot empty answers.
 
 ## Stop Waste (Automatic Intervention)
 
@@ -145,6 +151,20 @@ async with awrap(region="us-east-1", tags={"feature": "search"}) as ctx:
     )
 ```
 
+## Several Calls in One Block
+
+Each call gets its own event, and the context adds them up:
+
+```python
+with vetch.wrap(tags={"feature": "summarize"}) as ctx:
+    for chunk in chunks:
+        client.chat.completions.create(...)
+
+print(ctx.call_count, ctx.total_cost_usd, ctx.total_energy_wh)
+print(ctx.event["model"])     # the last call
+print(ctx.unpriced_calls)     # calls the cost leaves out, because their price is unknown
+```
+
 ## Configure Output
 
 ```bash
@@ -155,11 +175,11 @@ export VETCH_DISABLED=true           # Disable entirely
 
 ## Next Steps
 
-1. **[Audit report](README.md#inference-waste-audit)** — full stored-event audit with filtering
-2. **[Budget alerts](README.md#budget-alerts)** — cost/energy/carbon thresholds per session
-3. **[Session aggregation](README.md#session-aggregation-agentic-ai)** — track agentic workflows end-to-end
-4. **[OTLP export](README.md#otlp-export)** — send to Datadog, Grafana, Honeycomb
-5. **[Energy methodology](src/vetch/METHODOLOGY.md)** — uncertainty tiers and provenance
+1. **[Audit report](README.md#prove-savings-the-7-day-audit)**: full stored-event audit with filtering
+2. **[Budget alerts](README.md#budget-alerts)**: cost/energy/carbon thresholds per session
+3. **[Session aggregation](README.md#attribute-waste)**: track agentic workflows end-to-end
+4. **[OTLP export](README.md#otlp-export-grafana-datadog)**: send to Datadog, Grafana, Honeycomb
+5. **[Energy methodology](src/vetch/METHODOLOGY.md)**: uncertainty tiers and provenance
 
 ---
 

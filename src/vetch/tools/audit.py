@@ -59,6 +59,8 @@ def audit_registry() -> bool:
         if model not in pricing:
             issues.append(f"Model '{model}' exists in energy.json but is missing from pricing.json")
     for model in pricing:
+        if model.startswith("_"):
+            continue  # Metadata, such as _tool_fees.
         if model not in energy:
             issues.append(f"Model '{model}' exists in pricing.json but is missing from energy.json")
 

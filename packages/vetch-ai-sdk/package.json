@@ -1,10 +1,10 @@
 {
   "name": "@prismatic-labs/vetch-ai-sdk",
-  "version": "0.12.0",
+  "version": "0.13.1",
   "private": false,
   "license": "Apache-2.0",
   "type": "module",
-  "description": "First-party Vetch middleware for Vercel AI SDK 6.x - schema v2 events, local energy/carbon/cost estimates, advisories, and Edge-compatible emission.",
+  "description": "First-party Vetch middleware for Vercel AI SDK 6 and 7 - schema v2 events, local energy/carbon/cost estimates, advisories, and Edge-compatible emission.",
   "keywords": [
     "vetch",
     "ai-sdk",
@@ -54,14 +54,13 @@
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "prepack": "npm run build",
-    "test": "npm run build && vitest run && node ./test/event-smoke.mjs && node ./test/event-stream-usage.mjs && node ./test/stream-middleware.mjs"
+    "test": "npm run build && npm run check:types && vitest run && node ./test/event-smoke.mjs && node ./test/event-stream-usage.mjs && node ./test/stream-middleware.mjs",
+    "check:types": "tsc -p test/types/tsconfig.json"
   },
   "peerDependencies": {
-    "@ai-sdk/provider": "^3.0.0",
-    "ai": "^6.0.0"
+    "ai": "^6.0.0 || ^7.0.0"
   },
   "devDependencies": {
-    "@ai-sdk/provider": "^3.0.0",
     "@types/node": "^22.0.0",
     "ai": "^6.0.0",
     "typescript": "^5.9.0",

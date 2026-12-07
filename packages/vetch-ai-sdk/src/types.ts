@@ -1,4 +1,4 @@
-import type { LanguageModelV3 } from "@ai-sdk/provider";
+import type { wrapLanguageModel } from "ai";
 
 export type VetchSeverity = "info" | "warning" | "critical";
 export type VetchOperation = "generate" | "stream" | "error";
@@ -13,7 +13,14 @@ export interface VetchCapabilityRef {
 
 export type VetchTags = Record<string, string>;
 
-export type VetchLanguageModel = LanguageModelV3;
+/**
+ * A model `withVetch` can wrap: whatever the installed AI SDK's `wrapLanguageModel`
+ * accepts (LanguageModelV3 on AI SDK 6; LanguageModelV2, V3 or V4 on AI SDK 7).
+ */
+export type VetchLanguageModel = Parameters<typeof wrapLanguageModel>[0]["model"];
+
+/** What `withVetch` returns: LanguageModelV3 on AI SDK 6, LanguageModelV4 on AI SDK 7. */
+export type VetchWrappedModel = ReturnType<typeof wrapLanguageModel>;
 
 export interface VetchTextUsage {
   input_tokens: number;
@@ -102,7 +109,14 @@ export interface VetchEvent {
   usage: VetchUsage | null;
   accumulated_chars: number | null;
 
+  /** Energy at the IT equipment (accelerators and servers), before the datacentre's overhead. */
   estimated_energy_wh: number | null;
+  /**
+   * estimated_energy_wh x pue: the call's share of the facility's electricity, cooling and
+   * power losses included. Null when either is unknown; pue_tier and pue_source say whether
+   * the PUE was published or assumed.
+   */
+  estimated_facility_energy_wh: number | null;
   estimated_carbon_g: number | null;
   estimated_water_l: number | null;
   estimated_cost_usd: number | null;
@@ -290,7 +304,7 @@ export interface VetchRequestMetadata {
 }
 
 export interface VetchStreamObservation {
-  /** Raw provider usage object from the stream `finish` part (LanguageModelV3Usage shape). */
+  /** Raw provider usage object from the stream `finish` part (LanguageModelV3Usage shape; V4 is the same). */
   usage?: unknown;
   finishReason?: string;
   rawFinishReason?: unknown;

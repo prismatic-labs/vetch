@@ -13,6 +13,7 @@ import contextlib
 import logging
 import math
 import os
+import threading
 import time
 import uuid
 from collections import deque
@@ -22,13 +23,16 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from vetch import __version__
-from vetch.context import TrackingContext, get_active_context
+from vetch._streams import drain_abandoned_streams
+from vetch.context import CapturedCall, TrackingContext, get_active_context
 from vetch.emitter import emit_event
 from vetch.schema import (
     SCHEMA_VERSION,
     CapabilityRef,
     InferenceEvent,
     Usage,
+    is_carbon_unknown,
+    is_unpriced,
     validate_energy_override,
 )
 
@@ -86,9 +90,10 @@ def _infer_region() -> tuple[str | None, str | None]:
     try:
         import time
 
-        # Get UTC offset in hours
-        offset = -time.timezone if time.daylight == 0 else -time.altzone
-        hours = offset / 3600
+        # Standard-time UTC offset in hours. ``time.daylight`` only says that the
+        # zone has summer time at some point in the year, so using ``altzone``
+        # whenever it is set would put London on Frankfurt's grid all year.
+        hours = -time.timezone / 3600
 
         # Simple mapping for common regions
         inferred = None
@@ -96,8 +101,8 @@ def _infer_region() -> tuple[str | None, str | None]:
             inferred = "eu-west-2"  # London
         elif 1 <= hours <= 3:
             inferred = "eu-central-1"  # Europe
-        elif -5 <= hours <= -4:
-            inferred = "us-east-1"  # US East
+        elif -6 <= hours <= -4:
+            inferred = "us-east-1"  # US East and Central
         elif -8 <= hours <= -7:
             inferred = "us-west-2"  # US West
         elif 8 <= hours <= 9:
@@ -354,7 +359,13 @@ class VetchContext:
         if self.region is None and parent is not None:
             self.region = parent.region
 
-        # Merge tags (inner overrides parent)
+        # Merge tags: global, then the enclosing Session's, then the parent
+        # context's, then this call's (inner overrides outer).
+        from vetch.session import get_active_session
+
+        session = get_active_session()
+        if session is not None and session.tags:
+            self.tags.update(session.tags)
         if parent is not None and parent.tags:
             self.tags.update(parent.tags)
         if tags:
@@ -373,7 +384,15 @@ class VetchContext:
         self._event: InferenceEvent | None = None
         self._tracking_ctx: TrackingContext | None = None
         self._warnings: deque[str] = deque(maxlen=50)
-        self._patched_clients: list[tuple[str, Any]] = []  # Per-context patched clients
+
+        # Totals over every call recorded in this context (see the properties).
+        self._totals_lock = threading.Lock()
+        self._call_count = 0
+        self._total_energy_wh = 0.0
+        self._total_carbon_g = 0.0
+        self._total_cost_usd = 0.0
+        self._unpriced_calls = 0
+        self._carbon_unknown_calls = 0
 
         # Fail-loud: surface an unrecognised provider_hint (validated above).
         if self._provider_hint_warning:
@@ -423,10 +442,62 @@ class VetchContext:
     def event(self) -> InferenceEvent | None:
         """Get the inference event after context exits.
 
+        A context that held several calls emits one event per call; this is the
+        last of them. Use ``call_count`` and the ``total_*`` properties for the
+        whole block.
+
         Returns:
             The logged InferenceEvent, or None if still in context.
         """
         return self._event
+
+    @property
+    def call_count(self) -> int:
+        """Number of calls recorded in this context so far."""
+        return self._call_count
+
+    @property
+    def total_energy_wh(self) -> float:
+        """Estimated energy of every call recorded in this context (Wh)."""
+        return self._total_energy_wh
+
+    @property
+    def total_carbon_g(self) -> float:
+        """Estimated carbon of every call recorded in this context (gCO2e).
+
+        Calls without a carbon figure are not in this sum; see
+        ``carbon_unknown_calls``.
+        """
+        return self._total_carbon_g
+
+    @property
+    def carbon_unknown_calls(self) -> int:
+        """Calls with no carbon figure, so ``total_carbon_g`` omits them."""
+        return self._carbon_unknown_calls
+
+    @property
+    def total_cost_usd(self) -> float:
+        """Estimated cost of every priced call recorded in this context (USD).
+
+        Calls without a known price are not in this sum; see ``unpriced_calls``.
+        """
+        return self._total_cost_usd
+
+    @property
+    def unpriced_calls(self) -> int:
+        """Calls whose model has no known price, so ``total_cost_usd`` omits them."""
+        return self._unpriced_calls
+
+    def _add_to_totals(self, event: InferenceEvent) -> None:
+        with self._totals_lock:
+            self._call_count += 1
+            self._total_energy_wh += event.get("estimated_energy_wh") or 0.0
+            self._total_carbon_g += event.get("estimated_carbon_g") or 0.0
+            self._total_cost_usd += event.get("estimated_cost_usd") or 0.0
+            if is_unpriced(event):
+                self._unpriced_calls += 1
+            if is_carbon_unknown(event):
+                self._carbon_unknown_calls += 1
 
     @property
     def tracking_disabled(self) -> bool:
@@ -489,6 +560,9 @@ class VetchContext:
         if getattr(self, "_globally_disabled", False):
             self._tracking_disabled = True
             return
+
+        # Streams that were dropped half-read since the last call.
+        drain_abandoned_streams()
 
         self._start_time = time.perf_counter()
 
@@ -554,6 +628,7 @@ class VetchContext:
                 energy_override=self._energy_override,
             )
             self._tracking_ctx.warnings = list(self._warnings)  # Start with current warnings
+            self._tracking_ctx.on_superseded = self._emit_superseded
             self._tracking_ctx.__enter__()
 
             # 6. Set up SDK patches (skipped for manual record_usage() contexts,
@@ -575,6 +650,20 @@ class VetchContext:
             latency_ms = self._manual_latency_ms
         elif self._start_time is not None:
             latency_ms = (time.perf_counter() - self._start_time) * 1000
+
+        try:
+            if self._tracking_ctx is not None:
+                drain_abandoned_streams()
+                self._tracking_ctx.finish_streams()
+        except Exception as e:
+            logger.debug(f"Vetch could not record unfinished streams: {e}")
+
+        captured = self._tracking_ctx.captured_call if self._tracking_ctx is not None else None
+        if captured is not None and not self._manual:
+            if captured.latency_ms is not None:
+                latency_ms = captured.latency_ms
+            elif self._call_count > 0:
+                latency_ms = captured.elapsed_ms
 
         try:
             self._emit_event(
@@ -618,73 +707,36 @@ class VetchContext:
                     # TrackingContext is sync, so we call __exit__
                     self._tracking_ctx.__exit__(exc_type, None, None)
 
-            # Cleanup patches (fail silently)
-            with contextlib.suppress(Exception):
-                self._cleanup_patches()
+    def _emit_superseded(self, captured: CapturedCall) -> None:
+        """Emit the event of a call that another call in this context follows."""
+        try:
+            self._emit_event(
+                latency_ms=(
+                    captured.latency_ms
+                    if captured.latency_ms is not None
+                    else captured.elapsed_ms
+                ),
+                captured=captured,
+            )
+        except Exception as e:
+            logger.warning(f"Vetch event emission failed: {e}")
 
     def _setup_patches(self) -> None:
-        """Set up SDK method patches.
+        """Make sure the SDKs' methods report to Vetch.
 
-        Detects installed SDKs and patches their completion methods.
-        Respects existing patches (Datadog, OpenTelemetry, etc.).
-        Each context tracks its own patched clients for proper cleanup isolation.
+        The hooks are shared and stay in place. Outside a ``wrap()`` block, and
+        without ``instrument()``, they only call the original method.
         """
-        # Try to patch OpenAI
-        try:
-            from vetch.providers.openai import detect_openai_client, patch_openai_client
+        from vetch._instrumentation import activate
 
-            client = detect_openai_client()
-            if client is not None and patch_openai_client(client):
-                self._patched_clients.append(("openai", client))
-        except Exception as e:
-            logger.debug(f"OpenAI patching skipped: {e}")
-
-        # Try to patch Vertex AI
-        try:
-            # Vertex AI requires explicit model patching, but we can try to
-            # detect if the SDK is used and provide hooks.
-            from vetch.providers.vertexai import detect_vertexai_model
-
-            _ = detect_vertexai_model()
-            # Note: Vertex AI patching is typically done per-model instance
-            # in the current implementation. Future versions may add global patching.
-        except Exception as e:
-            logger.debug(f"Vertex AI patching skipped: {e}")
-
-        # Try to patch Anthropic
-        # Note: Anthropic patching is primarily manual or explicit for now
-        # as there isn't a global default client.
-
-    def _cleanup_patches(self) -> None:
-        """Remove SDK method patches.
-
-        Only unpatches clients that THIS context patched.
-        Thread-safe: other contexts' clients are not affected.
-        """
-        for provider, client in self._patched_clients:
-            try:
-                if provider == "openai":
-                    from vetch.providers.openai import unpatch_openai_client
-
-                    unpatch_openai_client(client)
-                elif provider == "vertexai":
-                    from vetch.providers.vertexai import unpatch_vertexai_model
-
-                    unpatch_vertexai_model(client)
-                elif provider == "anthropic":
-                    from vetch.providers.anthropic import unpatch_anthropic_client
-
-                    unpatch_anthropic_client(client)
-            except Exception as e:
-                logger.debug(f"Failed to unpatch {provider}: {e}")
-
-        self._patched_clients.clear()
+        activate()
 
     def _emit_event(
         self,
         error: bool = False,
         error_type: str | None = None,
         latency_ms: float | None = None,
+        captured: CapturedCall | None = None,
     ) -> None:
         """Emit inference event to configured output.
 
@@ -692,6 +744,7 @@ class VetchContext:
             error: Whether an exception occurred.
             error_type: Exception class name if error.
             latency_ms: Request latency in milliseconds.
+            captured: The call to report. Defaults to the context's latest call.
         """
         from vetch.calculation import InferenceMetrics, prepare_inference_metrics
 
@@ -705,8 +758,7 @@ class VetchContext:
             pass
 
         # Get captured data from tracking context
-        captured = None
-        if self._tracking_ctx is not None:
+        if captured is None and self._tracking_ctx is not None:
             captured = self._tracking_ctx.captured_call
 
         # Determine model and provider
@@ -756,8 +808,8 @@ class VetchContext:
             capabilities_invoked = captured.capabilities_invoked
             tool_schema_tokens = captured.tool_schema_tokens
 
-            if self._tracking_ctx is not None and self._tracking_ctx.attribution_model:
-                model = self._tracking_ctx.attribution_model
+            if captured.attribution_model:
+                model = captured.attribution_model
 
             # Override error info from captured call if present
             if captured.error:
@@ -797,6 +849,9 @@ class VetchContext:
             water_provider_hint=(
                 self._provider_hint or (None if self._manual else provider)
             ),
+            usage_estimation_method=(
+                captured.usage_estimation_method if captured is not None else None
+            ),
         )
 
         # Propagate usage_estimated counter for monitoring dashboards
@@ -818,6 +873,7 @@ class VetchContext:
         model_match = metrics.model_match
         carbon_g = metrics.carbon_g
         pue = metrics.pue
+        facility_energy_wh = metrics.facility_energy_wh
         pue_tier = metrics.pue_tier
         pue_source = metrics.pue_source
         water_l = metrics.water_l
@@ -865,22 +921,34 @@ class VetchContext:
         # Detect multimodal requests (image/audio/video)
         multimodal = False
         if usage and isinstance(usage, dict):
-            multimodal = bool(usage.get("image") or usage.get("audio"))
+            multimodal = bool(usage.get("image") or usage.get("audio") or usage.get("video"))
 
-        # Detect batch API usage (OpenAI Batch API gets 50% cost discount)
-        is_batch = False
-        if model and provider:
+        # The mode the provider reports it served and billed the call in (flex,
+        # fast, batch, US-only inference) and server-side tool fees.
+        price_mode = captured.price_mode if captured is not None else None
+        reported_batch = (
+            str((price_mode or {}).get("service_tier") or "").lower() == "batch"
+        )
+
+        # Detect batch API usage from the model name. A batch tier the provider
+        # reports is priced from the registry's price_modes below; applying the
+        # name rule as well would discount the call twice.
+        is_batch = reported_batch
+        name_batch = False
+        if model and provider and not reported_batch:
             model_lower = model.lower()
             if "batch" in model_lower or (
                 provider == "openai" and billing_tier and "batch" in billing_tier.lower()
             ):
-                is_batch = True
+                is_batch = name_batch = True
 
         # Apply batch API discount (OpenAI Batch API is 50% off list price)
-        if is_batch and cost_usd is not None:
+        if name_batch and cost_usd is not None:
             cost_usd *= 0.5
             cost_in_usd = cost_in_usd * 0.5 if cost_in_usd is not None else None
             cost_out_usd = cost_out_usd * 0.5 if cost_out_usd is not None else None
+            cost_cache_write_usd *= 0.5
+            cost_cache_read_usd *= 0.5
             cache_cost_saving_usd = (
                 cache_cost_saving_usd * 0.5
                 if cache_cost_saving_usd is not None
@@ -888,6 +956,35 @@ class VetchContext:
             )
             if billing_tier and "batch" not in billing_tier.lower():
                 billing_tier = f"{billing_tier} (batch 50% discount)"
+
+        service_tier: str | None = None
+        tool_cost_usd: float | None = None
+        if price_mode:
+            service_tier = price_mode.get("service_tier") or price_mode.get("speed")
+        if price_mode and cost_usd is not None:
+            from vetch.calculation import price_mode_adjustment
+
+            factor, labels, mode_warnings, tool_fees = price_mode_adjustment(
+                model, provider, price_mode
+            )
+            all_warnings.extend(mode_warnings)
+            if factor is None:
+                cost_usd = cost_in_usd = cost_out_usd = cache_cost_saving_usd = None
+                cost_cache_write_usd = cost_cache_read_usd = 0.0
+                billing_tier = "none"
+            else:
+                cost_usd *= factor
+                cost_in_usd = cost_in_usd * factor if cost_in_usd is not None else None
+                cost_out_usd = cost_out_usd * factor if cost_out_usd is not None else None
+                cost_cache_write_usd *= factor
+                cost_cache_read_usd *= factor
+                if cache_cost_saving_usd is not None:
+                    cache_cost_saving_usd *= factor
+                if tool_fees:
+                    tool_cost_usd = tool_fees
+                    cost_usd += tool_fees
+                if labels:
+                    billing_tier = f"{billing_tier} ({', '.join(labels)})"
 
         # v0.4.0: Derive explicit p5/p95 bounds from the existing uncertainty %.
         # No new modelling — just expose the uncertainty band as absolute
@@ -948,6 +1045,7 @@ class VetchContext:
             usage=usage,
             accumulated_chars=accumulated_chars if is_stream else None,
             estimated_energy_wh=energy_wh,
+            estimated_facility_energy_wh=facility_energy_wh,
             estimated_carbon_g=carbon_g,
             estimated_water_l=water_l,
             estimated_cost_usd=cost_usd,
@@ -960,6 +1058,8 @@ class VetchContext:
                 cost_cache_read_usd if cost_cache_read_usd > 0 else None
             ),
             billing_tier=billing_tier,
+            service_tier=service_tier,
+            estimated_cost_tools_usd=tool_cost_usd,
             signal_quality=signal_quality,
             energy_tier=energy_tier,
             energy_uncertainty_pct=energy_uncertainty_pct,
@@ -1052,6 +1152,8 @@ class VetchContext:
             )
             return
 
+        self._add_to_totals(self._event)
+
         # Budget checking (warn-only, never blocks)
         try:
             from vetch.budget import check_budgets
@@ -1061,6 +1163,7 @@ class VetchContext:
                 energy_wh=energy_wh,
                 carbon_g=carbon_g,
                 tags=self.tags,
+                unpriced=is_unpriced(self._event),
             )
             if exceeded:
                 self._event["budget_exceeded"] = True
@@ -1076,9 +1179,13 @@ class VetchContext:
         except Exception:
             pass  # Fail-open: budget checks never block
 
-        # Emit to configured output (unless quiet mode)
+        # Emit to configured output (unless quiet mode). A failure here must not
+        # keep the call out of storage, the session and its circuit breaker.
         if self._emit:
-            emit_event(self._event)
+            try:
+                emit_event(self._event)
+            except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
+                logger.warning("Vetch could not emit an event (%s); it is still recorded", e)
 
         # Local Storage (The Black Box Recorder)
         try:
@@ -1156,6 +1263,11 @@ def wrap(
 
     This is a convenience function that creates a VetchContext.
     See VetchContext for full documentation.
+
+    Every call made inside the block gets its own event, as with
+    ``vetch.instrument()``. ``ctx.event`` is the last one; ``ctx.call_count``,
+    ``ctx.total_cost_usd``, ``ctx.total_energy_wh`` and ``ctx.total_carbon_g``
+    cover the whole block.
 
     Args:
         region: Grid region for carbon calculation.
@@ -1281,9 +1393,7 @@ def record_usage(
 
     Each call emits exactly one event and returns it, independent of any active
     ``wrap()``. Attach attribution with this function's own ``tags`` / ``region``
-    rather than wrapping it — ``wrap()`` is for intercepting live SDK calls, and
-    a ``wrap()`` placed around ``record_usage`` will additionally emit its own
-    (empty) event on exit.
+    rather than wrapping it: ``wrap()`` is for intercepting live SDK calls.
 
     Args:
         model: Model identifier (used for registry / energy resolution).

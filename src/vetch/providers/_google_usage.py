@@ -54,6 +54,17 @@ def extract_thinking_tokens(usage_metadata: Any) -> int:
     )
 
 
+def extract_cached_tokens(usage_metadata: Any) -> int | None:
+    """Prompt tokens served from Gemini's context cache (implicit or explicit).
+
+    Gemini's ``prompt_token_count`` already includes them, as OpenAI's does.
+    """
+    cached = _first_positive_int(
+        usage_metadata, ("cached_content_token_count", "cachedContentTokenCount")
+    )
+    return cached or None
+
+
 def build_google_usage(usage_metadata: Any) -> Usage:
     """Build a Vetch Usage object from Google usage metadata."""
     usage_dict: Usage = {

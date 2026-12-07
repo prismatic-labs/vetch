@@ -32,8 +32,9 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
 
 from vetch import __version__
+from vetch._streams import drain_abandoned_streams
 from vetch.emitter import emit_event
-from vetch.schema import SCHEMA_VERSION
+from vetch.schema import SCHEMA_VERSION, is_carbon_unknown, is_unpriced
 from vetch.stats import _RECENT_WINDOW, SessionStats
 
 if TYPE_CHECKING:
@@ -170,6 +171,8 @@ class Session:
         self._total_energy_wh: float = 0.0
         self._total_carbon_g: float = 0.0
         self._total_cost_usd: float = 0.0
+        self._unpriced_calls: int = 0
+        self._carbon_unknown_calls: int = 0
         self._total_input_tokens: int = 0
         self._total_output_tokens: int = 0
         self._total_cache_read_tokens: int = 0
@@ -180,6 +183,7 @@ class Session:
         self._circuit_breaker_interventions: int = 0
         self._circuit_breaker_cost_at_risk_usd: float = 0.0
         self._stall_intervention_recorded: bool = False
+        self._stall_blocked_calls: int = 0
         self._call_count: int = 0
         self._errors: int = 0
         self._saturated: bool = False
@@ -207,15 +211,40 @@ class Session:
 
     @property
     def total_carbon_g(self) -> float:
-        """Total accumulated carbon in gCO2e."""
+        """Total accumulated carbon in gCO2e.
+
+        Calls without a carbon figure are not in this sum; see
+        ``carbon_unknown_calls``.
+        """
         with self._lock:
             return self._total_carbon_g
 
     @property
+    def carbon_unknown_calls(self) -> int:
+        """Calls with no carbon figure, so ``total_carbon_g`` omits them."""
+        with self._lock:
+            return self._carbon_unknown_calls
+
+    @property
     def total_cost_usd(self) -> float:
-        """Total accumulated cost in USD."""
+        """Total accumulated cost in USD.
+
+        Calls without a known price are not in this sum; see ``unpriced_calls``.
+        """
         with self._lock:
             return self._total_cost_usd
+
+    @property
+    def unpriced_calls(self) -> int:
+        """Calls whose model has no known price, so ``total_cost_usd`` omits them."""
+        with self._lock:
+            return self._unpriced_calls
+
+    @property
+    def stall_blocked_calls(self) -> int:
+        """Calls refused by ``stall_action="kill"`` since the stall was detected."""
+        with self._lock:
+            return self._stall_blocked_calls
 
     @property
     def total_input_tokens(self) -> int:
@@ -313,6 +342,10 @@ class Session:
         # and the session lock keeps circuit-breaker state in step with counts.
         with self._lock:
             self._call_count += 1
+            if is_unpriced(event):
+                self._unpriced_calls += 1
+            if is_carbon_unknown(event):
+                self._carbon_unknown_calls += 1
             self.stats.update(event)
 
             # v0.4.0: Lazy STALL-001 detection. STALL-001 needs at least 10
@@ -447,6 +480,13 @@ class Session:
             self.stall_triggered = False
             self.stall_advisory = None
             self._stall_intervention_recorded = False
+            self._stall_blocked_calls = 0
+
+    def record_stall_block(self) -> int:
+        """Count a call refused by the kill action. Returns the count so far."""
+        with self._lock:
+            self._stall_blocked_calls += 1
+            return self._stall_blocked_calls
 
     def record_circuit_breaker_intervention(self, cost_at_risk_usd: float = 0.0) -> bool:
         """Record a circuit breaker (STALL-001) intervention.
@@ -558,6 +598,9 @@ class Session:
         """Enter session context."""
         import time
 
+        from vetch._instrumentation import propagate_to_thread_pools
+
+        propagate_to_thread_pools()
         self._start_time = time.perf_counter()
         self._token = _active_session.set(self)
         return self
@@ -571,6 +614,8 @@ class Session:
         """Exit session context and emit summary event."""
         import time
 
+        # Streams dropped half-read inside this session belong to it.
+        drain_abandoned_streams()
         self._end_time = time.perf_counter()
 
         # Reset context
@@ -585,6 +630,9 @@ class Session:
         """Async enter session context."""
         import time
 
+        from vetch._instrumentation import propagate_to_thread_pools
+
+        propagate_to_thread_pools()
         self._start_time = time.perf_counter()
         self._token = _active_session.set(self)
         return self
@@ -598,6 +646,8 @@ class Session:
         """Async exit session context and emit summary event."""
         import time
 
+        # Streams dropped half-read inside this session belong to it.
+        drain_abandoned_streams()
         self._end_time = time.perf_counter()
 
         # Reset context
@@ -622,6 +672,8 @@ class Session:
                 "total_energy_wh": self._total_energy_wh,
                 "total_carbon_g": self._total_carbon_g,
                 "total_cost_usd": self._total_cost_usd,
+                "unpriced_calls": self._unpriced_calls,
+                "carbon_unknown_calls": self._carbon_unknown_calls,
                 "total_input_tokens": self._total_input_tokens,
                 "total_output_tokens": self._total_output_tokens,
                 "total_cache_read_tokens": self._total_cache_read_tokens,
@@ -655,6 +707,8 @@ class Session:
             "total_energy_wh": self.total_energy_wh,
             "total_carbon_g": self.total_carbon_g,
             "total_cost_usd": self.total_cost_usd,
+            "unpriced_calls": self.unpriced_calls,
+            "carbon_unknown_calls": self.carbon_unknown_calls,
             "total_input_tokens": self.total_input_tokens,
             "total_output_tokens": self.total_output_tokens,
             "total_cache_read_tokens": self.total_cache_read_tokens,

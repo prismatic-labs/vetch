@@ -47,9 +47,14 @@ _advisory_waste_histogram: Any = None  # vetch.advisory.waste_usd{code}
 # Background export queue (non-blocking export)
 # Configurable via VETCH_EXPORT_QUEUE_SIZE (default: 1000)
 _DEFAULT_QUEUE_SIZE = 1000
-_queue_size = int(os.environ.get("VETCH_EXPORT_QUEUE_SIZE", str(_DEFAULT_QUEUE_SIZE)))
+try:
+    _queue_size = int(os.environ.get("VETCH_EXPORT_QUEUE_SIZE", str(_DEFAULT_QUEUE_SIZE)))
+except ValueError:
+    _queue_size = _DEFAULT_QUEUE_SIZE
 _export_queue: queue.Queue[InferenceEvent | None] = queue.Queue(maxsize=_queue_size)
 _export_thread: threading.Thread | None = None
+_worker_lock = threading.Lock()
+_atexit_registered = False
 
 # Dropped events tracking (for observability and backpressure detection)
 _dropped_events_count: int = 0
@@ -89,9 +94,16 @@ def attach_to_otel_span(event: InferenceEvent) -> bool:
             return False
 
         # Attach headline metrics
-        span.set_attribute("vetch.energy_wh", event.get("estimated_energy_wh") or 0.0)
-        span.set_attribute("vetch.carbon_g", event.get("estimated_carbon_g") or 0.0)
-        span.set_attribute("vetch.cost_usd", event.get("estimated_cost_usd") or 0.0)
+        # An unknown figure is left off the span: zero would claim it was measured.
+        energy_wh = event.get("estimated_energy_wh")
+        if energy_wh is not None:
+            span.set_attribute("vetch.energy_wh", energy_wh)
+        carbon_g = event.get("estimated_carbon_g")
+        if carbon_g is not None:
+            span.set_attribute("vetch.carbon_g", carbon_g)
+        cost_usd = event.get("estimated_cost_usd")
+        if cost_usd is not None:  # None means "no known price", which is not $0.
+            span.set_attribute("vetch.cost_usd", cost_usd)
 
         # Attach metadata
         span.set_attribute("vetch.model", event.get("model", "unknown"))
@@ -189,7 +201,6 @@ def configure_otlp_export(
 
     try:
         # Try importing OTel SDK components
-        from opentelemetry import metrics, trace
         from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import (
             OTLPMetricExporter,
         )
@@ -248,21 +259,19 @@ def configure_otlp_export(
             }
         )
 
-        # Configure tracing
+        # Vetch's own providers, not the global ones: setting those would take
+        # tracing over from the host application, and refuse its own setup later.
         tracer_provider = TracerProvider(resource=resource)
         span_exporter = OTLPSpanExporter(endpoint=endpoint, headers=headers or None)
         tracer_provider.add_span_processor(BatchSpanProcessor(span_exporter))
-        trace.set_tracer_provider(tracer_provider)
-        _tracer = trace.get_tracer("vetch", __version__)
+        _tracer = tracer_provider.get_tracer("vetch", __version__)
 
-        # Configure metrics
         metric_exporter = OTLPMetricExporter(endpoint=endpoint, headers=headers or None)
         metric_reader = PeriodicExportingMetricReader(
             metric_exporter, export_interval_millis=60000
         )
         meter_provider = MeterProvider(resource=resource, metric_readers=[metric_reader])
-        metrics.set_meter_provider(meter_provider)
-        _meter = metrics.get_meter("vetch", __version__)
+        _meter = meter_provider.get_meter("vetch", __version__)
 
         # Create metric instruments
         _energy_histogram = _meter.create_histogram(
@@ -298,8 +307,7 @@ def configure_otlp_export(
 
         _otlp_configured = True
 
-        # Start background export worker
-        _start_export_worker()
+        # The export worker starts with the first event (see export_event_otlp).
 
         logger.info(f"OTLP export configured: {endpoint}")
         return True
@@ -337,13 +345,17 @@ def _export_event_sync(event: InferenceEvent) -> bool:
             span.set_attribute("llm.provider", event.get("provider", "unknown"))
 
             # Vetch metrics
-            energy = event.get("estimated_energy_wh") or 0.0
-            carbon = event.get("estimated_carbon_g") or 0.0
-            cost = event.get("estimated_cost_usd") or 0.0
+            energy = event.get("estimated_energy_wh")
+            carbon = event.get("estimated_carbon_g")
+            cost = event.get("estimated_cost_usd")
 
-            span.set_attribute("vetch.energy_wh", energy)
-            span.set_attribute("vetch.carbon_g", carbon)
-            span.set_attribute("vetch.cost_usd", cost)
+            # An unknown figure is left off the span: zero would claim it was measured.
+            if energy is not None:
+                span.set_attribute("vetch.energy_wh", energy)
+            if carbon is not None:
+                span.set_attribute("vetch.carbon_g", carbon)
+            if cost is not None:  # None means "no known price", which is not $0.
+                span.set_attribute("vetch.cost_usd", cost)
             span.set_attribute("vetch.energy_tier", event.get("energy_tier", 3))
             span.set_attribute("vetch.signal_quality", event.get("signal_quality", "unknown"))
             span.set_attribute("vetch.model_match", event.get("model_match", "fallback"))
@@ -429,11 +441,11 @@ def _export_event_sync(event: InferenceEvent) -> bool:
             "region": region,
         }
 
-        if _energy_histogram:
+        if _energy_histogram and energy is not None:
             _energy_histogram.record(energy, attributes)
-        if _carbon_histogram:
+        if _carbon_histogram and carbon is not None:
             _carbon_histogram.record(carbon, attributes)
-        if _cost_histogram:
+        if _cost_histogram and cost is not None:
             _cost_histogram.record(cost, attributes)
         if _request_counter:
             _request_counter.add(1, attributes)
@@ -487,14 +499,33 @@ def _export_worker() -> None:
 
 
 def _start_export_worker() -> None:
-    """Start the background export worker thread."""
-    global _export_thread
+    """Start the background export worker thread, once per process."""
+    global _export_thread, _atexit_registered
     if _export_thread is not None and _export_thread.is_alive():
         return
-    _shutdown_event.clear()
-    _export_thread = threading.Thread(target=_export_worker, daemon=True, name="vetch-otlp-export")
-    _export_thread.start()
-    atexit.register(_shutdown_export_worker)
+    with _worker_lock:
+        if _export_thread is not None and _export_thread.is_alive():
+            return
+        _shutdown_event.clear()
+        _export_thread = threading.Thread(
+            target=_export_worker, daemon=True, name="vetch-otlp-export"
+        )
+        _export_thread.start()
+        if not _atexit_registered:
+            atexit.register(_shutdown_export_worker)
+            _atexit_registered = True
+
+
+def _after_fork_in_child() -> None:
+    """A thread does not survive fork(): the child starts its own worker."""
+    global _export_queue, _export_thread, _worker_lock
+    _export_queue = queue.Queue(maxsize=_queue_size)
+    _export_thread = None
+    _worker_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def _shutdown_export_worker() -> None:
@@ -553,6 +584,7 @@ def export_event_otlp(event: InferenceEvent) -> bool:
         return False
 
     try:
+        _start_export_worker()
         _export_queue.put_nowait(event)
         return True
     except queue.Full:
