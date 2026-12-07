@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Release process
+
+- **Every release gets a GitHub release page**, with the version's CHANGELOG
+  section as its notes. CI creates it once PyPI or npm has the version
+  (`scripts/release_notes.py`). The pages for 0.12.0, 0.13.0 and 0.13.1, which
+  were never made, were added on 7 December 2026.
+- **`scripts/preflight.py` runs CI's jobs on your machine before a release.** It
+  reads the commit's own workflow and runs each job the way CI does: in a fresh
+  clone of the commit, a fresh environment for the job's Python version, an
+  empty home directory with no downloaded files or API keys, and `CI=true`.
+  Replayed on the commits behind the last two failed release runs, it fails on
+  the same tests CI did. The `dev` extra adds PyYAML, which it needs.
+
 ## [0.13.1] - 2026-12-06
 
 ### Fixed: figures that looked complete but were not

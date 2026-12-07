@@ -74,6 +74,7 @@ dev = [
     "mypy>=1.0",
     "build",
     "twine",
+    "pyyaml>=6.0",  # scripts/preflight.py reads the CI workflow
 ]
 
 [project.scripts]
