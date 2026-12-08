@@ -36,7 +36,7 @@ jobs:
         env:
           VETCH_TEST_REQUIRE_TIKTOKEN: "1"  # a missing vocabulary fails, not falls back
         run: |
-          pytest tests/ -v --cov=vetch --cov-report=term-missing --cov-report=xml --cov-fail-under=70
+          pytest tests/ -n auto --dist loadfile -v --cov=vetch --cov-report=term-missing --cov-report=xml --cov-fail-under=70
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238  # v4.6.0

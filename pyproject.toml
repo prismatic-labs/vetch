@@ -64,6 +64,7 @@ test = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
     "pytest-asyncio>=0.21",
+    "pytest-xdist>=3.6",  # the full suite runs in parallel: pytest -n auto --dist loadfile
     "hypothesis>=6.0",
     "tiktoken>=0.5.0",  # For token estimation tests
     "opentelemetry-api>=1.0",  # For OpenTelemetry integration tests

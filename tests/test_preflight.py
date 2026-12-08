@@ -156,6 +156,7 @@ def test_a_job_sees_the_commit_in_a_clean_environment(
     look = preflight.Step("look", "\n".join([
         'test "$CI" = true',
         'test "$GITHUB_ACTIONS" = true',
+        'test "$PYTEST_XDIST_AUTO_NUM_WORKERS" = 1',
         'test -z "${OPENAI_API_KEY:-}${VETCH_REGION:-}"',
         'test -z "$(ls -A "$HOME")"',
         'test -z "$(ls -A "$TMPDIR")"',

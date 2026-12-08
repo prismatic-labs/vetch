@@ -196,9 +196,15 @@ def _pip_cache() -> str:
     return str(Path.home() / ".cache" / "pip")
 
 
-def clean_env(home: Path, tmp: Path, bin_dir: Path) -> dict[str, str]:
-    """A CI-like environment: nothing from this one except download caches."""
+def clean_env(home: Path, tmp: Path, bin_dir: Path, test_workers: int = 1) -> dict[str, str]:
+    """A CI-like environment: nothing from this one except download caches.
+
+    ``test_workers`` is what ``pytest -n auto`` means inside the job, so jobs
+    that run at the same time share this machine's cores instead of each
+    starting one test worker per core.
+    """
     return {
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": str(test_workers),
         "PATH": os.pathsep.join([str(bin_dir), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
         "HOME": str(home),
         "TMPDIR": str(tmp),
@@ -243,6 +249,7 @@ def run_job(
     tools: Mapping[str, str],
     root: Path = ROOT,
     step_timeout: float = STEP_TIMEOUT_S,
+    test_workers: int = 1,
 ) -> Outcome:
     started = time.monotonic()
     log_path = logs / (re.sub(r"[^\w.-]+", "_", job.name).strip("_") + ".log")
@@ -255,7 +262,7 @@ def run_job(
             d.mkdir()
         for tool, path in tools.items():
             (bin_dir / tool).symlink_to(path)
-        env = clean_env(home, tmp, bin_dir)
+        env = clean_env(home, tmp, bin_dir, test_workers)
 
         def outcome(failed_step: str | None) -> Outcome:
             return Outcome(
@@ -344,11 +351,18 @@ def main(argv: list[str] | None = None) -> int:
         print("Note: uncommitted changes are not tested; only the commit is.")
 
     logs = Path(tempfile.mkdtemp(prefix=f"vetch-preflight-{sha[:7]}-logs-"))
-    print(f"Running {len(jobs)} CI jobs on {sha[:7]}, {args.workers} at a time. Logs: {logs}")
+    test_workers = max(1, (os.cpu_count() or 2) // args.workers)
+    print(
+        f"Running {len(jobs)} CI jobs on {sha[:7]}, {args.workers} at a time, "
+        f"{test_workers} test workers each. Logs: {logs}"
+    )
     outcomes: list[Outcome] = []
     try:
         with ThreadPoolExecutor(args.workers) as pool:
-            futures = [pool.submit(run_job, j, sha, logs, tools) for j in jobs]
+            futures = [
+                pool.submit(run_job, j, sha, logs, tools, test_workers=test_workers)
+                for j in jobs
+            ]
             for future in as_completed(futures):
                 done = future.result()
                 outcomes.append(done)

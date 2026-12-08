@@ -38,8 +38,11 @@ This runs ruff and mypy automatically on every commit.
 ### Running Tests
 
 ```bash
-# Run all tests with coverage
-pytest tests/ -v --cov=vetch --cov-report=term-missing
+# Run all tests, in parallel (about 20 seconds instead of about 95)
+pytest tests/ -n auto --dist loadfile
+
+# Run all tests with coverage, as CI does
+pytest tests/ -n auto --dist loadfile --cov=vetch --cov-report=term-missing
 
 # Run a specific test file
 pytest tests/test_session.py -v
