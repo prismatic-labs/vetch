@@ -124,6 +124,7 @@ type PricingEntry = {
   unlisted_since?: string;
   shutdown_on?: string;
   routes_to?: string;
+  answered_by?: string;
   lifecycle_source?: string;
 };
 
@@ -712,8 +713,9 @@ function routedTo(name: string, at: Date): string | null {
   return target;
 }
 
-/** The event warning for a model its provider has scheduled to shut down, or
- * null. Mirrors Python calculation.py::lifecycle_warning. */
+/** The event warning for a model its provider has shut down or now answers with
+ * another model (`answered_by`, rates unpublished, own price kept), or null.
+ * Mirrors Python calculation.py::lifecycle_warning. */
 export function lifecycleWarning(model: string, at: Date = new Date()): string | null {
   const match = resolveRegistryName(model);
   if (!match.known) {
@@ -722,7 +724,11 @@ export function lifecycleWarning(model: string, at: Date = new Date()): string |
   const name = match.resolvedModel;
   const since = PRICING[name]?.shutdown_on;
   if (!since) {
-    return null;
+    const other = PRICING[name]?.answered_by;
+    return other
+      ? `Its provider answers '${name}' requests with '${other}' and does not publish `
+        + `the rates for them, so the cost uses the last published price of '${name}'.`
+      : null;
   }
   const target = PRICING[name]?.routes_to;
   if (lifecycleDay(at) < since) {

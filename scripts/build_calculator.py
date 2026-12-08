@@ -119,6 +119,8 @@ def build_models(energy: dict, pricing: dict) -> dict:
             obj["shut"] = price["shutdown_on"]
             if price.get("routes_to"):
                 obj["to"] = price["routes_to"]
+        elif price.get("answered_by"):
+            obj["by"] = price["answered_by"]
 
         # Open weights have no provider list price: the page shows none, not $0.
         if price.get("cost_scope") == "model_license_only":

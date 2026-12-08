@@ -519,17 +519,29 @@ def _routed_to(name: str, at: datetime | None) -> str | None:
 
 
 def lifecycle_warning(model: str, at: datetime | None = None) -> str | None:
-    """The event warning for a model its provider has scheduled to shut down.
+    """The event warning for a model its provider has shut down or now answers
+    with another model.
 
-    None when the model's pricing row has no ``shutdown_on`` date.
+    A row with ``answered_by`` and no ``shutdown_on`` is one the provider answers
+    with another model without publishing the rates for it, so the row keeps its
+    own price and only says so. None when the row has neither field.
     """
     match = _resolve_registry_name(model)
     if not match.known:
         return None
     row = cast("dict[str, Any] | None", (_PRICING or {}).get(match.name))
-    if not isinstance(row, Mapping) or not isinstance(row.get("shutdown_on"), str):
+    if not isinstance(row, Mapping):
         return None
-    name, since = match.name, row["shutdown_on"]
+    name = match.name
+    if not isinstance(row.get("shutdown_on"), str):
+        other = row.get("answered_by")
+        if not isinstance(other, str):
+            return None
+        return (
+            f"Its provider answers '{name}' requests with '{other}' and does not publish "
+            f"the rates for them, so the cost uses the last published price of '{name}'."
+        )
+    since = row["shutdown_on"]
     target = row.get("routes_to") if isinstance(row.get("routes_to"), str) else None
     if _lifecycle_day(at) < since:
         if target:
@@ -1290,9 +1302,19 @@ def get_provider_pue(
 def get_default_pue() -> float:
     """Get the default PUE value (deprecated, use get_provider_pue).
 
+    Nothing in Vetch calls it, and it goes in 0.14.
+
     Returns:
         PUE value from VETCH_DEFAULT_PUE env var, or 1.2 if not set/invalid.
     """
+    import warnings
+
+    warnings.warn(
+        "vetch.calculation.get_default_pue is deprecated and will be removed in "
+        "0.14; use get_provider_pue.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     env_pue = os.environ.get("VETCH_DEFAULT_PUE")
     if env_pue is None:
         return DEFAULT_PUE

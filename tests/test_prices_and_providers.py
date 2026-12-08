@@ -451,7 +451,8 @@ def test_gpt_5_4_long_context_price(
 
 
 def test_a_price_no_longer_published_says_so() -> None:
-    event = vetch.record_usage("gpt-4", 100, 100, emit=False)
+    # gemini-1.5-pro left the pricing page with no shutdown date on the deprecations page.
+    event = vetch.record_usage("gemini-1.5-pro", 100, 100, emit=False)
     assert event["estimated_cost_usd"] is not None, "the last published price is kept"
     assert any("no longer on its provider's pricing page" in w for w in event["vetch_warnings"])
     current = vetch.record_usage("gpt-4o", 100, 100, emit=False)

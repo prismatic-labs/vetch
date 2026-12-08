@@ -5,14 +5,18 @@
     "usd_per_1k_output": 0.06,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations."
+    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations.",
+    "shutdown_on": "2026-10-23",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-4-turbo": {
     "usd_per_1k_input": 0.01,
     "usd_per_1k_output": 0.03,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations."
+    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations.",
+    "shutdown_on": "2026-10-23",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-4o": {
     "usd_per_1k_input": 0.0025,
@@ -53,21 +57,27 @@
     "cache_creation_premium": 1.0,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations."
+    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations.",
+    "shutdown_on": "2026-10-23",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-4.5": {
     "usd_per_1k_input": 0.075,
     "usd_per_1k_output": 0.150,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2025-07-14",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-3.5-turbo": {
     "usd_per_1k_input": 0.0005,
     "usd_per_1k_output": 0.0015,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations."
+    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations.",
+    "shutdown_on": "2026-10-23",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-5": {
     "usd_per_1k_input": 0.00125,
@@ -314,7 +324,9 @@
     "cache_read_discount": 0.5,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations."
+    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations.",
+    "shutdown_on": "2026-10-23",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "o1-mini": {
     "usd_per_1k_input": 0.0011,
@@ -322,14 +334,18 @@
     "cache_read_discount": 0.5,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2025-10-27",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "o1-pro": {
     "usd_per_1k_input": 0.150,
     "usd_per_1k_output": 0.600,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations."
+    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations.",
+    "shutdown_on": "2026-10-23",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "o3": {
     "usd_per_1k_input": 0.002,
@@ -346,7 +362,9 @@
     "cache_read_discount": 0.5,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations."
+    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations.",
+    "shutdown_on": "2026-10-23",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "o3-pro": {
     "usd_per_1k_input": 0.020,
@@ -362,7 +380,9 @@
     "cache_read_discount": 0.25,
     "unlisted_since": "2026-12-06",
     "source": "https://developers.openai.com/api/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations."
+    "notes": "Not on the provider's pricing page; the last published price is kept. Shut down 2026-10-23 per developers.openai.com/api/docs/deprecations.",
+    "shutdown_on": "2026-10-23",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "claude-3-opus": {
     "price_modes": {"batch": 0.5},
@@ -373,7 +393,9 @@
     "cache_creation_premium_1h": 2.0,
     "unlisted_since": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2026-01-05",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-3-sonnet": {
     "price_modes": {"batch": 0.5},
@@ -384,7 +406,9 @@
     "cache_creation_premium_1h": 2.0,
     "unlisted_since": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2025-07-21",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-3-haiku": {
     "price_modes": {"batch": 0.5},
@@ -395,7 +419,9 @@
     "cache_creation_premium_1h": 2.0,
     "unlisted_since": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2026-04-20",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-3.5-sonnet": {
     "price_modes": {"batch": 0.5},
@@ -406,7 +432,9 @@
     "cache_creation_premium_1h": 2.0,
     "unlisted_since": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2025-10-28",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-3.5-haiku": {
     "price_modes": {"batch": 0.5},
@@ -417,7 +445,9 @@
     "cache_creation_premium_1h": 2.0,
     "unlisted_since": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2026-02-19",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-3.7-sonnet": {
     "price_modes": {"batch": 0.5},
@@ -428,7 +458,9 @@
     "cache_creation_premium_1h": 2.0,
     "unlisted_since": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2026-02-19",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-haiku-4-5": {
     "price_modes": {"batch": 0.5},
@@ -448,7 +480,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "as_of": "2026-12-06",
-    "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "shutdown_on": "2026-06-15",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-sonnet-4-5": {
     "price_modes": {"batch": 0.5},
@@ -459,7 +493,9 @@
     "cache_creation_premium_1h": 2.0,
     "as_of": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Retired on the Claude API; still offered on Amazon Bedrock."
+    "notes": "Retired on the Claude API; still offered on Amazon Bedrock.",
+    "shutdown_on": "2026-11-30",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-sonnet-4-6": {
     "price_modes": {"batch": 0.5, "us_inference": 1.1},
@@ -479,7 +515,9 @@
     "cache_creation_premium": 1.25,
     "cache_creation_premium_1h": 2.0,
     "as_of": "2026-12-06",
-    "source": "https://platform.claude.com/docs/en/about-claude/pricing"
+    "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "shutdown_on": "2027-01-22",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-opus-4-6": {
     "price_modes": {"batch": 0.5, "us_inference": 1.1},
@@ -520,7 +558,9 @@
     "cache_creation_premium_1h": 2.0,
     "as_of": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Retired on the Claude API; still offered on Google Cloud."
+    "notes": "Retired on the Claude API; still offered on Google Cloud.",
+    "shutdown_on": "2026-06-15",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-opus-4-1": {
     "price_modes": {"batch": 0.5},
@@ -531,7 +571,9 @@
     "cache_creation_premium_1h": 2.0,
     "as_of": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Retired on the Claude API; still offered on Google Cloud and Amazon Bedrock."
+    "notes": "Retired on the Claude API; still offered on Google Cloud and Amazon Bedrock.",
+    "shutdown_on": "2026-08-05",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "claude-opus-5": {
     "price_modes": {"batch": 0.5, "us_inference": 1.1, "fast": 2.0},
@@ -655,7 +697,9 @@
     "cache_creation_premium_1h": 2.0,
     "unlisted_since": "2026-12-06",
     "source": "https://platform.claude.com/docs/en/about-claude/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Not on the provider's pricing page; the last published price is kept.",
+    "shutdown_on": "2026-02-19",
+    "lifecycle_source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"
   },
   "gemini-1.5-pro": {
     "usd_per_1k_input": 0.00125,
@@ -681,7 +725,9 @@
     "unlisted_since": "2026-12-05",
     "source": "https://aistudio.google.com/docs/pricing",
     "notes": "Not on the provider's pricing page; the last published price is kept.",
-    "billing_route": "gemini-developer-api"
+    "billing_route": "gemini-developer-api",
+    "shutdown_on": "2026-06-01",
+    "lifecycle_source": "https://aistudio.google.com/docs/deprecations"
   },
   "gemini-2.5-flash": {
     "usd_per_1k_input": 0.0003,
@@ -727,7 +773,9 @@
     "unlisted_since": "2026-12-06",
     "source": "https://aistudio.google.com/docs/pricing",
     "billing_route": "gemini-developer-api",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Google answers its requests with gemini-3.6-flash and does not publish the rates for them, so the last published price is kept.",
+    "answered_by": "gemini-3.6-flash",
+    "lifecycle_source": "https://aistudio.google.com/docs/deprecations"
   },
   "gemini-3.6-flash": {
     "usd_per_1k_input": 0.0015,

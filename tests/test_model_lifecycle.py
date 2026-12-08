@@ -44,6 +44,14 @@ def test_a_rerouted_call_costs_and_uses_what_the_answering_model_does() -> None:
     )
 
 
+def test_a_model_answered_at_unpublished_rates_keeps_its_own_price() -> None:
+    assert resolve_model_match("gemini-3.5-flash", AFTER).name == "gemini-3.5-flash"
+    event = vetch.record_usage("gemini-3.5-flash", 1000, 500)
+    warnings = event.get("vetch_warnings") or []
+    assert any("with 'gemini-3.6-flash' and does not publish the rates" in w for w in warnings)
+    assert not any("no longer on its provider's pricing page" in w for w in warnings)
+
+
 def test_a_shut_down_model_without_a_route_keeps_its_last_price() -> None:
     assert resolve_model_match("gpt-5", AFTER).name == "gpt-5"
     assert calculate_cost(1000, 500, "gpt-5", at=AFTER) == calculate_cost(
@@ -77,6 +85,29 @@ def test_a_shut_down_model_without_a_route_keeps_its_last_price() -> None:
             "o3-2025-04-16",
             AFTER,
             "'o3' was shut down on 2026-12-11, so its cost uses the last published price.",
+        ),
+        (
+            "claude-sonnet-4-5-20250929",
+            AFTER,
+            "'claude-sonnet-4-5' was shut down on 2026-11-30, so its cost uses the last "
+            "published price.",
+        ),
+        (
+            "claude-opus-4-5",
+            BEFORE,
+            "'claude-opus-4-5' shuts down on 2027-01-22, according to its provider.",
+        ),
+        (
+            "gpt-4",
+            AFTER,
+            "'gpt-4' was shut down on 2026-10-23, so its cost uses the last published price.",
+        ),
+        (
+            "gemini-3.5-flash",
+            AFTER,
+            "Its provider answers 'gemini-3.5-flash' requests with 'gemini-3.6-flash' and "
+            "does not publish the rates for them, so the cost uses the last published price "
+            "of 'gemini-3.5-flash'.",
         ),
         ("gpt-4o", AFTER, None),
         ("not-a-published-model", AFTER, None),
@@ -118,14 +149,22 @@ def test_registry_check_rejects_bad_lifecycle_rows(monkeypatch: pytest.MonkeyPat
         "quiet": {"shutdown_on": "2026-12-11"},
         "nowhere": {"shutdown_on": "2026-12-11", "lifecycle_source": src, "routes_to": "gone"},
         "chain": {"shutdown_on": "2026-12-11", "lifecycle_source": src, "routes_to": "fine"},
+        "answered": {"answered_by": "next", "lifecycle_source": src},
+        "both": {"answered_by": "next", "shutdown_on": "2026-12-11", "lifecycle_source": src},
+        "unsourced": {"answered_by": "next"},
+        "by-nobody": {"answered_by": "gone", "lifecycle_source": src},
     }
     energy = {"fine": {}, "next": {}}
     monkeypatch.setattr(check, "_load", lambda name: pricing if name == "pricing.json" else energy)
     errors = check.check_lifecycle()
-    assert len(errors) == 5, errors
+    assert len(errors) == 8, errors
     text = "\n".join(errors)
     assert "'loose' has routes_to or lifecycle_source but no shutdown_on" in text
     assert "'late'" in text and "shutdown_on" in text
     assert "'quiet' needs a lifecycle_source" in text
     assert "'nowhere' routes_to 'gone'" in text
     assert "'chain' routes_to 'fine', which is rerouted itself" in text
+    assert "'answered'" not in text
+    assert "'both' has answered_by with shutdown_on or routes_to" in text
+    assert "'unsourced' needs a lifecycle_source" in text
+    assert "'by-nobody' answered_by 'gone'" in text

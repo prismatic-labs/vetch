@@ -38,6 +38,19 @@ describe("model lifecycle", () => {
         + "bills that model's rates, so this call is estimated as 'gemini-3.8-flash'.",
     ],
     ["o3-2025-04-16", AFTER, "'o3' was shut down on 2026-12-11, so its cost uses the last published price."],
+    [
+      "claude-sonnet-4-5-20250929",
+      AFTER,
+      "'claude-sonnet-4-5' was shut down on 2026-11-30, so its cost uses the last published price.",
+    ],
+    ["claude-opus-4-5", BEFORE, "'claude-opus-4-5' shuts down on 2027-01-22, according to its provider."],
+    ["gpt-4", AFTER, "'gpt-4' was shut down on 2026-10-23, so its cost uses the last published price."],
+    [
+      "gemini-3.5-flash",
+      AFTER,
+      "Its provider answers 'gemini-3.5-flash' requests with 'gemini-3.6-flash' and does not publish "
+        + "the rates for them, so the cost uses the last published price of 'gemini-3.5-flash'.",
+    ],
     ["gpt-4o", AFTER, null],
     ["not-a-published-model", AFTER, null],
   ])("warns for %s", (model, at, expected) => {

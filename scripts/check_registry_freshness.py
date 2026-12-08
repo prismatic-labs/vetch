@@ -22,7 +22,9 @@ Two guards against silent registry drift:
 5. **Shutdowns**: a ``shutdown_on`` date is written YYYY-MM-DD and comes with the
    https page that announces it (``lifecycle_source``). A ``routes_to`` model,
    which the provider answers with after that date, needs a ``shutdown_on``,
-   has its own pricing and energy rows, and is not rerouted itself.
+   has its own pricing and energy rows, and is not rerouted itself. A row the
+   provider answers with another model at unpublished rates says so with
+   ``answered_by`` (and a ``lifecycle_source``) instead, and keeps its price.
 
 Run in CI; mirror of scripts/sync_ai_sdk_registries.py style.
 """
@@ -126,6 +128,24 @@ def check_lifecycle() -> list[str]:
         if not isinstance(v, dict):
             continue
         since, target = v.get("shutdown_on"), v.get("routes_to")
+        other = v.get("answered_by")
+        if other is not None:
+            if since is not None or target is not None:
+                errors.append(
+                    f"pricing.json '{k}' has answered_by with shutdown_on or routes_to; "
+                    "a shut-down row says what answers it with routes_to"
+                )
+            elif other == k or other not in pricing or other not in energy:
+                errors.append(
+                    f"pricing.json '{k}' answered_by '{other}', which needs its own "
+                    "pricing and energy rows"
+                )
+            if not str(v.get("lifecycle_source", "")).startswith("https://"):
+                errors.append(
+                    f"pricing.json '{k}' needs a lifecycle_source: the https page "
+                    "that says what answers it"
+                )
+            continue
         if since is None:
             if target is not None or "lifecycle_source" in v:
                 errors.append(

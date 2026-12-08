@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-08
+
+### Added: shutdown dates for Anthropic models and older OpenAI and Gemini models
+
+- **Four Claude models were retired without a warning in Vetch:**
+  claude-sonnet-4-5 (30 November 2026), claude-opus-4-1 (5 August 2026), and
+  claude-opus-4 and claude-sonnet-4 (15 June 2026). Anthropic does not answer a
+  retired model with another one, its requests fail, so their events now say the
+  model was shut down and that the cost uses its last published price.
+  **claude-opus-4-5 retires on 22 January 2027**, and its events say so until
+  then. These are the dates of Anthropic's own API: Amazon Bedrock and Google
+  Cloud set their own, and claude-sonnet-4-5 still runs on Bedrock as a
+  deprecated model.
+- **Rows that only said "no longer on its provider's pricing page" now carry
+  the shutdown date from the provider's deprecations page:** the Claude 3, 3.5
+  and 3.7 models, gpt-4, gpt-4-turbo, gpt-4.1-nano, gpt-4.5 (published as
+  gpt-4.5-preview), gpt-3.5-turbo, o1, o1-mini, o1-pro, o3-mini, o4-mini and
+  gemini-2.0-flash. Each row keeps its last price, so stored events and
+  `record_usage` for past calls still get a cost. gemini-1.5-pro,
+  gemini-1.5-flash and the two DeepSeek rows are not on their provider's
+  deprecations page and keep the earlier note.
+- **Google answers gemini-3.5-flash with gemini-3.6-flash but does not say at
+  whose rates.** Vetch keeps gemini-3.5-flash's last published price, and each
+  event says which model answers and that the rates are not published. A
+  pricing row says this with `answered_by` (and the page in `lifecycle_source`),
+  and the calculator's model list shows it.
+
+### Deprecated
+
+- **`vetch.calculation.get_default_pue`** has said "deprecated" in its docstring
+  for a while; it now warns, and it goes in 0.14. Use `get_provider_pue`.
+
+### Removed
+
+- **`scripts/migrate_calibration_records_v1_to_v2.py`.** Vetch reads v1
+  calibration records as they are, and nothing used the script.
+- **An unused list of "popular" models** in the calculator page's script.
+
 ## [0.13.2] - 2026-12-08
 
 ### Fixed: calls to retired Gemini models were priced as the old model
