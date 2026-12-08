@@ -75,7 +75,9 @@
     "cache_read_discount": 0.1,
     "cache_creation_premium": 1.0,
     "as_of": "2026-12-06",
-    "source": "https://developers.openai.com/api/docs/pricing"
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "shutdown_on": "2026-12-11",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-5-mini": {
     "usd_per_1k_input": 0.00025,
@@ -83,7 +85,9 @@
     "cache_read_discount": 0.1,
     "cache_creation_premium": 1.0,
     "as_of": "2026-12-06",
-    "source": "https://developers.openai.com/api/docs/pricing"
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "shutdown_on": "2026-12-11",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-5-nano": {
     "usd_per_1k_input": 0.00005,
@@ -91,13 +95,17 @@
     "cache_read_discount": 0.1,
     "cache_creation_premium": 1.0,
     "as_of": "2026-12-06",
-    "source": "https://developers.openai.com/api/docs/pricing"
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "shutdown_on": "2026-12-11",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-5-pro": {
     "usd_per_1k_input": 0.015,
     "usd_per_1k_output": 0.120,
     "as_of": "2026-12-06",
-    "source": "https://developers.openai.com/api/docs/pricing"
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "shutdown_on": "2026-12-11",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-5.1": {
     "usd_per_1k_input": 0.00125,
@@ -105,7 +113,9 @@
     "cache_read_discount": 0.1,
     "cache_creation_premium": 1.0,
     "as_of": "2026-12-06",
-    "source": "https://developers.openai.com/api/docs/pricing"
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "shutdown_on": "2027-04-01",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-5.2": {
     "usd_per_1k_input": 0.00175,
@@ -146,7 +156,9 @@
     "cache_read_discount": 0.1,
     "cache_creation_premium": 1.0,
     "as_of": "2026-12-06",
-    "source": "https://developers.openai.com/api/docs/pricing"
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "shutdown_on": "2027-04-01",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "gpt-5.4-pro": {
     "usd_per_1k_input": 0.030,
@@ -324,7 +336,9 @@
     "usd_per_1k_output": 0.008,
     "cache_read_discount": 0.25,
     "as_of": "2026-12-06",
-    "source": "https://developers.openai.com/api/docs/pricing"
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "shutdown_on": "2026-12-11",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "o3-mini": {
     "usd_per_1k_input": 0.0011,
@@ -338,7 +352,9 @@
     "usd_per_1k_input": 0.020,
     "usd_per_1k_output": 0.080,
     "as_of": "2026-12-06",
-    "source": "https://developers.openai.com/api/docs/pricing"
+    "source": "https://developers.openai.com/api/docs/pricing",
+    "shutdown_on": "2026-12-11",
+    "lifecycle_source": "https://developers.openai.com/api/docs/deprecations"
   },
   "o4-mini": {
     "usd_per_1k_input": 0.0011,
@@ -675,7 +691,10 @@
     "unlisted_since": "2026-12-06",
     "source": "https://aistudio.google.com/docs/pricing",
     "billing_route": "gemini-developer-api",
-    "notes": "Not on the provider's pricing page; the last published price is kept."
+    "notes": "Shut down on 2026-12-01: its provider answers its requests with gemini-3.5-flash-lite at that model's rates. The last published price stays for reference.",
+    "shutdown_on": "2026-12-01",
+    "routes_to": "gemini-3.5-flash-lite",
+    "lifecycle_source": "https://aistudio.google.com/docs/deprecations"
   },
   "gemini-2.5-pro": {
     "usd_per_1k_input": 0.00125,
@@ -685,8 +704,11 @@
     "tier_multiplier_output": 1.5,
     "unlisted_since": "2026-12-05",
     "source": "https://aistudio.google.com/docs/pricing",
-    "notes": "Not on the provider's pricing page; the last published price is kept.",
-    "billing_route": "gemini-developer-api"
+    "notes": "Shut down on 2026-12-01: its provider answers its requests with gemini-3.8-flash at that model's rates. The last published price stays for reference.",
+    "billing_route": "gemini-developer-api",
+    "shutdown_on": "2026-12-01",
+    "routes_to": "gemini-3.8-flash",
+    "lifecycle_source": "https://aistudio.google.com/docs/deprecations"
   },
   "gemini-3-flash": {
     "usd_per_1k_input": 0.0005,
@@ -766,7 +788,10 @@
     "as_of": "2026-12-06",
     "notes": "Deprecated: from 2026-12-15 Google routes this id to gemini-4-carbon, at the same price.",
     "source": "https://aistudio.google.com/docs/pricing",
-    "billing_route": "gemini-developer-api"
+    "billing_route": "gemini-developer-api",
+    "shutdown_on": "2026-12-15",
+    "routes_to": "gemini-4-carbon",
+    "lifecycle_source": "https://aistudio.google.com/docs/deprecations"
   },
   "gemini-4-carbon": {
     "usd_per_1k_input": 0.004,

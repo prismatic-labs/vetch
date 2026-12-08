@@ -2,9 +2,9 @@
 
 This document defines the Inference Waste Audit — a concrete adoption motion that produces a structured picture of where inference spend is going and what is wasting it.
 
-**Current state of `vetch audit`:** The CLI command produces an advisory list with session context and a session summary (total requests, total tokens, average input:output ratio). Implemented advisories include STALL-001, CACHE-001, RAG-001, BABBLE-001, ZOMBIE-001, CTX-001, EMPTY-001, and TRUNC-001. The full report format described below is planned. Sections marked `[PLANNED]` are not yet produced by the current CLI.
+**What `vetch audit` prints today:** the window's totals (requests, tokens, cost, energy and carbon) with the observed and projected monthly avoidable cost; a data-quality block (how many events are tagged and costed, and how many have no carbon figure); realized cache savings and circuit-breaker interventions; every finding with its scope, signal strength, description, avoidable cost, recommended action and how far it may be automated; and the top breakdowns by tag (requests, cost and tokens). `--format markdown` and `--format json` give the same report in those formats. The target format below goes further. Sections marked `[PARTLY BUILT]` say which part exists, and sections marked `[PLANNED]` are not produced yet.
 
-Audit advisories are deterministic signals from metadata, not proof of waste. Confidence labels indicate signal strength and review priority, not statistical certainty. Automatic kill and reroute are currently scoped to confirmed STALL-001 patterns; other advisories should feed a review and remediation queue.
+Audit advisories are deterministic signals from metadata, not proof of waste. Signal-strength labels indicate how clearly the metadata matches a pattern and set the review priority; they are not a statistical certainty. Automatic kill and reroute are currently scoped to confirmed STALL-001 patterns; other advisories should feed a review and remediation queue.
 
 ---
 
@@ -72,7 +72,7 @@ The following is the target output format for `vetch audit`. Sections marked `[P
 
 ---
 
-### Executive summary `[PLANNED]`
+### Executive summary `[PARTLY BUILT: totals and avoidable cost; no ranked list of sources yet]`
 
 ```
 Inference Waste Audit — 7 days ending 2026-05-05
@@ -100,7 +100,7 @@ An excerpt of `vetch audit` output for 20 stalled calls to `gpt-4o`:
 ```
 [WARNING] STALL-001 [security signal] - Agentic Stall Detected
 Scope: session:67329baa-...
-Confidence: high
+Signal strength: high
 Description: 20 of last 20 calls produced <5 output tokens (100% of window), and 100%
 had the same input length. This suggests a stalled agentic loop ...
 Observed avoidable cost: $0.09
@@ -109,7 +109,7 @@ confirming the low-output loop is not expected behaviour.
 
 [WARNING] CACHE-002 - Prompt caching opportunity not used
 Scope: session:67329baa-...
-Confidence: high
+Signal strength: high
 Description: 100% of requests share identical input token counts, but 100% of recent
 calls had no cache reads. ...
 ```
@@ -128,7 +128,7 @@ Avg input:output ratio:    34.2:1
 
 ---
 
-### Waste by dimension `[PLANNED]`
+### Waste by dimension `[PARTLY BUILT: requests, cost and tokens per tag; no energy or carbon per row yet]`
 
 ```
 Cost by feature (last 7 days)
@@ -161,7 +161,7 @@ Total                        21          $1,050
 
 ---
 
-### Recommended policies `[PLANNED]`
+### Recommended policies `[PARTLY BUILT: an action and an automation note on each finding]`
 
 ```
 Based on advisory events, the following policies are recommended:

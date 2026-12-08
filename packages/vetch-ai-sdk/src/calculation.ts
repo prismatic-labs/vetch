@@ -122,6 +122,9 @@ type PricingEntry = {
   price_periods?: PricePeriod[];
   cost_scope?: string;
   unlisted_since?: string;
+  shutdown_on?: string;
+  routes_to?: string;
+  lifecycle_source?: string;
 };
 
 type WueEntry = {
@@ -538,8 +541,13 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
       }
     }
 
+    const lifecycle = lifecycleWarning(event.model, pricedAt);
     const unlistedSince = PRICING[resolved.resolvedModel]?.unlisted_since;
-    if (event.estimated_cost_usd !== null && unlistedSince) {
+    if (event.estimated_cost_usd !== null && lifecycle) {
+      if (!event.vetch_warnings.includes(lifecycle)) {
+        event.vetch_warnings.push(lifecycle);
+      }
+    } else if (event.estimated_cost_usd !== null && unlistedSince) {
       const warning = `'${resolved.resolvedModel}' is no longer on its provider's pricing page `
         + `(checked ${unlistedSince}), so its cost uses the last published price.`;
       if (!event.vetch_warnings.includes(warning)) {
@@ -677,8 +685,60 @@ function familyFallback(modelLower: string): ModelMatch | null {
 }
 
 /** Resolve a model to a registry entry with match precision. Case-insensitive.
+ * A model its provider has shut down and now answers with another one
+ * (`routes_to`, from `shutdown_on`) resolves to that other model, because its
+ * price and energy are what the call costs; the precision stays the caller's.
  * Mirrors Python calculation.py::resolve_model_match. */
-export function resolveModelMatch(model: string): ModelMatch {
+export function resolveModelMatch(model: string, at: Date = new Date()): ModelMatch {
+  const match = resolveRegistryName(model);
+  if (!match.known) {
+    return match;
+  }
+  const routed = routedTo(match.resolvedModel, at);
+  return routed === null ? match : { ...match, resolvedModel: routed };
+}
+
+function lifecycleDay(at: Date): string {
+  return at.toISOString().slice(0, 10);
+}
+
+function routedTo(name: string, at: Date): string | null {
+  const row = PRICING[name];
+  const target = row?.routes_to;
+  const since = row?.shutdown_on;
+  if (!target || !since || lifecycleDay(at) < since || !(target in ENERGY)) {
+    return null;
+  }
+  return target;
+}
+
+/** The event warning for a model its provider has scheduled to shut down, or
+ * null. Mirrors Python calculation.py::lifecycle_warning. */
+export function lifecycleWarning(model: string, at: Date = new Date()): string | null {
+  const match = resolveRegistryName(model);
+  if (!match.known) {
+    return null;
+  }
+  const name = match.resolvedModel;
+  const since = PRICING[name]?.shutdown_on;
+  if (!since) {
+    return null;
+  }
+  const target = PRICING[name]?.routes_to;
+  if (lifecycleDay(at) < since) {
+    return target
+      ? `'${name}' shuts down on ${since}. From then its provider answers its `
+        + `requests with '${target}' and bills that model's rates.`
+      : `'${name}' shuts down on ${since}, according to its provider.`;
+  }
+  return target
+    ? `Since ${since} its provider answers '${name}' requests with '${target}' `
+      + `and bills that model's rates, so this call is estimated as '${target}'.`
+    : `'${name}' was shut down on ${since}, so its cost uses the last published price.`;
+}
+
+/** The registry entry a model name matches, before any provider rerouting. */
+function resolveRegistryName(model: string): ModelMatch {
   if (typeof model !== "string") {
     return { resolvedModel: String(model), known: false, precision: "fallback" };
   }
@@ -915,7 +975,7 @@ function calculateCost(
   cacheCreationTokens: number,
   at: Date = new Date(),
 ): CostResult {
-  const resolved = resolveModelMatch(model);
+  const resolved = resolveModelMatch(model, at);
   if (
     !resolved.known
     || !(resolved.resolvedModel in PRICING)

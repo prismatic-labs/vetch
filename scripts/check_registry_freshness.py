@@ -19,6 +19,10 @@ Two guards against silent registry drift:
 4. **Dated prices**: every ``price_periods`` entry has valid ISO dates, at
    least one bound, ``effective_from`` before ``effective_until``, non-negative
    prices, its own ``as_of``, and no overlap with another period of the row.
+5. **Shutdowns**: a ``shutdown_on`` date is written YYYY-MM-DD and comes with the
+   https page that announces it (``lifecycle_source``). A ``routes_to`` model,
+   which the provider answers with after that date, needs a ``shutdown_on``,
+   has its own pricing and energy rows, and is not rerouted itself.
 
 Run in CI; mirror of scripts/sync_ai_sdk_registries.py style.
 """
@@ -114,6 +118,46 @@ def check_price_dates() -> list[str]:
     return errors
 
 
+def check_lifecycle() -> list[str]:
+    pricing = _load("pricing.json")
+    energy = _load("energy.json")
+    errors: list[str] = []
+    for k, v in sorted(pricing.items()):
+        if not isinstance(v, dict):
+            continue
+        since, target = v.get("shutdown_on"), v.get("routes_to")
+        if since is None:
+            if target is not None or "lifecycle_source" in v:
+                errors.append(
+                    f"pricing.json '{k}' has routes_to or lifecycle_source but no shutdown_on"
+                )
+            continue
+        try:
+            day = dt.date.fromisoformat(str(since))
+        except ValueError:
+            errors.append(f"pricing.json '{k}' has unparseable shutdown_on {since!r}")
+        else:
+            if str(since) != day.isoformat():
+                errors.append(f"pricing.json '{k}' shutdown_on must be written YYYY-MM-DD")
+        if not str(v.get("lifecycle_source", "")).startswith("https://"):
+            errors.append(
+                f"pricing.json '{k}' needs a lifecycle_source: the https page "
+                "that announces its shutdown"
+            )
+        if target is None:
+            continue
+        if target == k or target not in pricing or target not in energy:
+            errors.append(
+                f"pricing.json '{k}' routes_to '{target}', which needs its own "
+                "pricing and energy rows"
+            )
+        elif isinstance(pricing[target], dict) and "routes_to" in pricing[target]:
+            errors.append(
+                f"pricing.json '{k}' routes_to '{target}', which is rerouted itself"
+            )
+    return errors
+
+
 def check_price_periods() -> list[str]:
     pricing = _load("pricing.json")
     errors: list[str] = []
@@ -195,6 +239,7 @@ def main() -> int:
         + check_model_capabilities()
         + check_price_dates()
         + check_price_periods()
+        + check_lifecycle()
     )
     warnings = check_staleness()
 

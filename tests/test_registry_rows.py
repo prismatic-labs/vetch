@@ -79,7 +79,9 @@ class TestNewRegistryRows:
 
     @pytest.mark.parametrize("model,exp_in,exp_out", NEW_PRICED_ROWS)
     def test_resolves_exact(self, model: str, exp_in: float, exp_out: float) -> None:
-        match = resolve_model_match(model)
+        # Before any of these rows' shutdown dates, when each one still answers
+        # for itself (see test_model_lifecycle.py for the rerouting after it).
+        match = resolve_model_match(model, datetime(2026, 11, 1, tzinfo=timezone.utc))
         assert match.name == model
         assert match.known is True
         assert match.precision == "exact"

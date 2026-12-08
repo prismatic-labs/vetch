@@ -201,11 +201,6 @@ def download_calibration_images(
         )
 
 
-def _wikimedia_images_ready(target_dir: Path = CALIB_IMAGES_DIR) -> bool:
-    """True if at least one Wikimedia standard image is present on disk."""
-    return any((target_dir / img["name"]).exists() for img in WIKIMEDIA_IMAGES)
-
-
 def _load_image_set(target_dir: Path = CALIB_IMAGES_DIR) -> tuple[list[str], str]:
     """Return (list_of_base64_strings, image_set_name).
 

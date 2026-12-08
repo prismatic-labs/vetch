@@ -12,7 +12,7 @@ Track energy, cost, and carbon for **locally-hosted LLMs** (Ollama, vLLM, llama.
 **Control**: Full ownership of infrastructure
 **Offline-First**: Works completely offline (no internet required when using local registry)
 
-Vetch measures your **actual local energy consumption** and compares it to cloud alternatives.
+Vetch estimates the energy of each local call and compares it with cloud alternatives. Calibrate your machine (see below) and the estimates come from your own hardware: on an NVIDIA GPU, from the card's energy counter; on Apple Silicon, from Apple's own power estimates. Each call's figure is then computed from per-token rates fitted to those readings.
 
 ---
 

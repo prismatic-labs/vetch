@@ -1084,7 +1084,7 @@ def _format_text(report: AuditReport) -> str:
         lines.extend([
             f"[{finding.severity}] {finding.code}{security_suffix} - {finding.title}",
             f"Scope: {finding.scope}",
-            f"Confidence: {finding.confidence}",
+            f"Signal strength: {finding.confidence}",
             f"Description: {finding.description}",
             f"Observed avoidable cost: "
             f"{_format_money(finding.observed_avoidable_cost_usd)}",
@@ -1179,7 +1179,7 @@ def _format_markdown(report: AuditReport) -> str:
                 "",
                 f"- Severity: **{finding.severity}**",
                 f"- Scope: `{finding.scope}`",
-                f"- Confidence: **{finding.confidence}**",
+                f"- Signal strength: **{finding.confidence}**",
                 f"- Description: {finding.description}",
                 f"- Observed avoidable cost: "
                 f"**{_format_money(finding.observed_avoidable_cost_usd)}**",

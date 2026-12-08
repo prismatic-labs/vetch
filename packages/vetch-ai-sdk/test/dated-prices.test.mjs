@@ -70,9 +70,9 @@ describe("dated prices", () => {
 
 describe("cached input without a published price", () => {
   it("is charged at the full input rate, with a warning", async () => {
-    // gemini-2.5-pro has no cached-input price in the registry.
-    const cached = await eventFor("gemini-2.5-pro", "google", 900);
-    const uncached = await eventFor("gemini-2.5-pro", "google", 0);
+    // gpt-5.4-pro has no cached-input price in the registry.
+    const cached = await eventFor("gpt-5.4-pro", "openai", 900);
+    const uncached = await eventFor("gpt-5.4-pro", "openai", 0);
     expect(cached.estimated_cost_usd).toBeCloseTo(uncached.estimated_cost_usd, 10);
     expect(cached.vetch_warnings.some((w) => w.includes("upper bound"))).toBe(true);
   });

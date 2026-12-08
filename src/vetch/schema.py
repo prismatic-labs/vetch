@@ -419,7 +419,7 @@ class EnergyOverride(TypedDict, total=False):
     A partial override (only decode identified, input null) is valid and attaches.
 
     Tier definitions:
-        0: Measured - Direct hardware measurement (pynvml, rocm-smi)
+        0: Measured - Hardware measurement (NVIDIA pynvml, or Apple Silicon power estimates)
         1: Vendor-published - Official provider data or peer-reviewed research
         2: Validated - Derived from published research with clear methodology
         3: Estimated - Calculated from parameter count and architecture class

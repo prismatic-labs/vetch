@@ -7,9 +7,7 @@ Vetch can export inference events as OpenTelemetry spans, enabling integration w
 ### Installation
 
 ```bash
-pip install vetch[opentelemetry]
-pip install opentelemetry-sdk
-pip install opentelemetry-exporter-otlp-proto-grpc
+pip install "vetch[otel]"   # Vetch with the OpenTelemetry SDK and the OTLP exporter
 ```
 
 ### Basic Setup
@@ -418,9 +416,9 @@ processors:
 
 ### Spans created but missing vetch attributes
 
-1. **Verify vetch is installed with opentelemetry extra:**
+1. **Verify vetch is installed with the otel extra:**
    ```bash
-   pip install vetch[opentelemetry]
+   pip install "vetch[otel]"
    ```
 
 2. **Check vetch.configure_otel_export() was called:**

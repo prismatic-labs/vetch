@@ -73,14 +73,14 @@ This is our largest uncertainty.
 
 | Tier | Name | Definition | Uncertainty |
 |------|------|------------|-------------|
-| 0 | **Measured** | Direct hardware measurement via GPU sensors (pynvml, rocm-smi). User-provided from their actual inference runs. | ±10-20% |
+| 0 | **Measured** | Direct hardware measurement: the NVIDIA GPU energy counter (pynvml), or Apple's own power estimates on Apple Silicon. User-provided from their actual inference runs. | ±10-20% |
 | 1 | **Vendor-Published** | Official provider data or peer-reviewed academic measurements on production hardware. | ±20-50% |
 | 2 | **Validated** | Derived from published research with clear methodology. Aggregated from multiple sources. | ±50-100% |
 | 3 | **Estimated** | Calculated from parameter count, architecture class, and theoretical compute requirements. | order of magnitude |
 
 ### Tier Confidence
 
-**Tier 0 (Measured)**: Available when users run local GPU inference (Ollama, vLLM, llama.cpp) and use hardware sensors to capture actual power draw. Limitations: Requires compatible GPU (NVIDIA via pynvml, AMD via rocm-smi), baseline subtraction introduces noise, short inferences are less accurate.
+**Tier 0 (Measured)**: Available when users run local GPU inference (Ollama, vLLM, llama.cpp) and use hardware sensors to capture actual power draw. Limitations: Requires an NVIDIA GPU (via pynvml) or Apple Silicon; AMD GPUs are not supported. Baseline subtraction introduces noise, and short inferences are less accurate.
 
 #### Local hardware calibration records (v2)
 

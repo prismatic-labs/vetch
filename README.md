@@ -10,6 +10,8 @@
 
 Vetch detects stalled agents, RAG bloat, excessive generation, zombie LLM calls, context snowballs, invisible output burn, prompt cache opportunities, repeated truncation, and large-model rightsizing candidates. It turns those patterns into metadata-only advisory signals, and can warn, kill, or reroute confirmed stalled loops before they burn budget, latency, energy, and carbon.
 
+Every call also becomes a metadata-only event (model, tokens, latency, cost, energy, carbon, errors and tool calls, grouped by session and tag), which Vetch can keep in a local SQLite file or export as OpenTelemetry spans. That makes it LLM observability that never stores a prompt: the spans land in the tracing backend you already use (Datadog, Jaeger, New Relic), since Vetch has no dashboard of its own.
+
 ```python
 import vetch
 
@@ -35,7 +37,7 @@ with vetch.Session():
 - **Self-hosted / OpenAI-compatible:** vLLM, TGI, LM Studio, and llama.cpp, reached through an OpenAI client with a custom `base_url` (classified automatically) or raw HTTP through `vetch.proxy` / `vetch.wrap()`. See [Self-hosted and raw HTTP](#self-hosted-and-raw-http).
 - **Streaming:** input/output token instrumentation for sync and async streams, without buffering response content.
 - **Framework integrations:** LangChain and LlamaIndex callback handlers; first-party [Vercel AI SDK middleware](packages/vetch-ai-sdk/) (JS/TS).
-- **Control:** circuit breakers (stall detection → warn/kill/reroute) and warn-only budgets on cost/energy/carbon.
+- **Control:** circuit breakers (stall detection → warn/kill/reroute) and warn-only budgets on cost/energy/carbon. The stall actions do not reach calls made through the native `ollama` package yet; an Ollama server called through the OpenAI client is covered.
 - **Export & tooling:** OpenTelemetry / OTLP export (GenAI semantic conventions), an MCP server for agents, a CLI (`vetch estimate|compare|audit|calibrate`), and local GPU calibration.
 - **Metadata-only:** never stores or sends prompt or response text. It reads the model, token counts, timing and finish reason, and counts the characters of each response to estimate usage and spot empty answers.
 
@@ -81,7 +83,7 @@ Vetch analyzes every inference call for behavioral patterns that indicate waste.
 
 Full taxonomy with detection signals, false positives, and recommended actions: [docs/inference-waste-taxonomy.md](docs/inference-waste-taxonomy.md).
 
-Advisories are deterministic signals, not proof of waste. Confidence labels indicate signal strength from metadata patterns, not statistical certainty. Non-stall runtime advisories are warn-only; `PREMIUM-001` is audit-only and queues eval candidates rather than recommending an automatic downgrade. Automatic kill and reroute are scoped to `STALL-001`.
+Advisories are deterministic signals, not proof of waste. Signal-strength labels (high, medium, low) say how clearly the metadata matches a pattern, not a statistical certainty. Non-stall runtime advisories are warn-only; `PREMIUM-001` is audit-only and queues eval candidates rather than recommending an automatic downgrade. Automatic kill and reroute are scoped to `STALL-001`.
 
 ## Quick start
 

@@ -1,6 +1,6 @@
 {
   "name": "@prismatic-labs/vetch-ai-sdk",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "private": false,
   "license": "Apache-2.0",
   "type": "module",

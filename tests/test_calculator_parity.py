@@ -32,13 +32,13 @@ GOLDEN_CASES: list[tuple[str, int, int, str]] = [
     ("gpt-4o", 6000, 500, "global"),          # long input bucket
     ("gpt-4", 6000, 500, "global"),           # long requested, medium fallback
     ("claude-3.7-sonnet", 1000, 500, "global"),
-    ("gemini-2.5-pro", 1000, 500, "global"),
-    ("gemini-2.5-pro", 300000, 1000, "global"),  # tiered threshold pricing
+    ("gemini-2.5-pro", 1000, 500, "global"),  # shut down: both estimate gemini-3.8-flash
+    ("gemini-3.1-pro", 300000, 1000, "global"),  # tiered threshold pricing
     ("llama-3.1-70b", 1000, 500, "global"),   # zero-cost open weight
     ("mixtral-8x7b", 1000, 500, "global"),
     ("deepseek-r1", 1000, 500, "global"),
     ("gpt-4.1-mini", 100, 50, "global"),
-    ("gemini-2.5-pro", 1000, 500, "eu-west-2"),  # regional grid
+    ("gemini-3.1-pro", 1000, 500, "eu-west-2"),  # regional grid
 ]
 
 

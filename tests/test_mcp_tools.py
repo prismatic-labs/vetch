@@ -74,7 +74,7 @@ class TestVetchEstimate:
     def test_sourced_provider_water_units(self) -> None:
         """Gemini (Google fleet WUE) reports liters and milliliters without unit drift."""
         result = vetch_estimate(
-            model="gemini-2.5-pro",
+            model="gemini-3.1-pro",
             input_tokens=1000,
             output_tokens=500,
         )

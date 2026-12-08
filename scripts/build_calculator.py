@@ -113,6 +113,13 @@ def build_models(energy: dict, pricing: dict) -> dict:
             "usd_out": price.get("usd_per_1k_output", 0.0),
         }
 
+        # A shut-down model the provider now answers with another one is estimated
+        # as that model in the browser, by today's date (see servedModel).
+        if price.get("shutdown_on"):
+            obj["shut"] = price["shutdown_on"]
+            if price.get("routes_to"):
+                obj["to"] = price["routes_to"]
+
         # Open weights have no provider list price: the page shows none, not $0.
         if price.get("cost_scope") == "model_license_only":
             obj["noprice"] = True

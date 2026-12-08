@@ -130,8 +130,9 @@ def test_anthropic_fast_mode_and_web_search(events: list[dict[str, Any]]) -> Non
 
 
 def test_cached_tokens_without_a_published_price_are_an_upper_bound() -> None:
-    vetch_record = vetch.record_usage("gemini-2.5-pro", 10_000, 100, cache_read_tokens=9000)
-    assert vetch_record["estimated_cost_usd"] == pytest.approx(10_000 * 1.25e-6 + 100 * 1e-5)
+    # gpt-5.4-pro publishes no cached-input price: $30 in and $180 out per M.
+    vetch_record = vetch.record_usage("gpt-5.4-pro", 10_000, 100, cache_read_tokens=9000)
+    assert vetch_record["estimated_cost_usd"] == pytest.approx(10_000 * 3e-5 + 100 * 1.8e-4)
     assert any("upper bound" in w for w in vetch_record.get("vetch_warnings") or [])
 
 

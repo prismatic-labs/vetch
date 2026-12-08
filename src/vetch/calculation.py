@@ -472,19 +472,82 @@ def _family_fallback(model_lower: str) -> ModelMatch | None:
     return ModelMatch(target, True, "family")
 
 
-def resolve_model_match(model: str) -> ModelMatch:
+def resolve_model_match(model: str, at: datetime | None = None) -> ModelMatch:
     """Resolve a model name to a registry entry, with match precision.
 
     Resolution order: exact key, curated alias, algorithmic prefix shorten,
     deterministic family fallback, then no match. Matching is case-insensitive;
     the returned ``name`` preserves the canonical registry key's casing.
 
+    A model its provider has shut down and now answers with another model
+    (``routes_to`` on its pricing row, from its ``shutdown_on`` date) resolves to
+    that other model, because its price and its energy are what the call costs.
+    The precision stays the one of the name the caller gave.
+
     Args:
         model: Original model name from SDK.
+        at: The moment of the call, for the shutdown date. Defaults to now.
 
     Returns:
         A :class:`ModelMatch`.
     """
+    match = _resolve_registry_name(model)
+    if not match.known:
+        return match
+    routed = _routed_to(match.name, at)
+    return match if routed is None else ModelMatch(routed, True, match.precision)
+
+
+def _lifecycle_day(at: datetime | None) -> str:
+    moment = at or datetime.now(timezone.utc)
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc)
+    return moment.date().isoformat()
+
+
+def _routed_to(name: str, at: datetime | None) -> str | None:
+    """The model that answers for ``name`` at ``at``, when its provider reroutes it."""
+    row = cast("dict[str, Any] | None", (_PRICING or {}).get(name))
+    if not isinstance(row, Mapping):
+        return None
+    target, since = row.get("routes_to"), row.get("shutdown_on")
+    if not isinstance(target, str) or not isinstance(since, str):
+        return None
+    if _lifecycle_day(at) < since or _ENERGY is None or target not in _ENERGY:
+        return None
+    return target
+
+
+def lifecycle_warning(model: str, at: datetime | None = None) -> str | None:
+    """The event warning for a model its provider has scheduled to shut down.
+
+    None when the model's pricing row has no ``shutdown_on`` date.
+    """
+    match = _resolve_registry_name(model)
+    if not match.known:
+        return None
+    row = cast("dict[str, Any] | None", (_PRICING or {}).get(match.name))
+    if not isinstance(row, Mapping) or not isinstance(row.get("shutdown_on"), str):
+        return None
+    name, since = match.name, row["shutdown_on"]
+    target = row.get("routes_to") if isinstance(row.get("routes_to"), str) else None
+    if _lifecycle_day(at) < since:
+        if target:
+            return (
+                f"'{name}' shuts down on {since}. From then its provider answers its "
+                f"requests with '{target}' and bills that model's rates."
+            )
+        return f"'{name}' shuts down on {since}, according to its provider."
+    if target:
+        return (
+            f"Since {since} its provider answers '{name}' requests with '{target}' "
+            f"and bills that model's rates, so this call is estimated as '{target}'."
+        )
+    return f"'{name}' was shut down on {since}, so its cost uses the last published price."
+
+
+def _resolve_registry_name(model: str) -> ModelMatch:
+    """The registry entry a model name matches, before any provider rerouting."""
     _load_registry()
     assert _ENERGY is not None
     assert _ALIASES is not None
@@ -1899,7 +1962,7 @@ def calculate_cost(
         >>> calculate_cost(300000, 1000, "gemini-2.5-pro")
         (0.765, 0.75, 0.015, 0.0, 0.0, 'list')
     """
-    match = resolve_model_match(model)
+    match = resolve_model_match(model, at)
     resolved_model = match.name
     _load_registry()
     assert _PRICING is not None
@@ -2535,7 +2598,10 @@ def prepare_inference_metrics(
                 )
                 row = cast("dict[str, Any]", (_PRICING or {}).get(match.name) or {})
                 route = row.get("billing_route")
-                if metrics.billing_tier != "none" and row.get("unlisted_since"):
+                lifecycle = lifecycle_warning(model, priced_at)
+                if metrics.billing_tier != "none" and lifecycle:
+                    metrics.warnings.append(lifecycle)
+                elif metrics.billing_tier != "none" and row.get("unlisted_since"):
                     metrics.warnings.append(
                         f"'{match.name}' is no longer on its provider's pricing page "
                         f"(checked {row['unlisted_since']}), so its cost uses the last "

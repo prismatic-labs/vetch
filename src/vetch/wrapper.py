@@ -504,16 +504,6 @@ class VetchContext:
         """Check if tracking was disabled due to errors."""
         return self._tracking_disabled
 
-    def _get_session_id(self) -> str | None:
-        """Get the session ID if this event is part of a session."""
-        try:
-            from vetch.session import get_active_session
-
-            session = get_active_session()
-            return session.session_id if session else None
-        except Exception:
-            return None
-
     def __enter__(self) -> VetchContext:
         """Enter context and start tracking.
 

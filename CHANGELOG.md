@@ -7,6 +7,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-08
+
+### Fixed: calls to retired Gemini models were priced as the old model
+
+- **Google has answered gemini-2.5-pro and gemini-2.5-flash with other models
+  since 1 December.** Calls to them still succeed, and Google bills them at the
+  rates of gemini-3.8-flash and gemini-3.5-flash-lite. Wherever Vetch knew only
+  the name you asked for (Vertex AI, `record_usage`, the AI SDK package, and
+  google-genai when the response did not name the model that answered), it kept
+  pricing them as the old models: a typical gemini-2.5-pro call came out 2.4
+  times too high at December's rates, and a long prompt 3.3 times.
+- **A pricing row can now say when its provider shuts the model down**
+  (`shutdown_on`, with the page that announces it in `lifecycle_source`) and
+  which model answers after that (`routes_to`). From that date Vetch estimates
+  the call as the model that answers, price and energy both. The event keeps
+  the model name you asked for, with a warning that names the model that
+  answered. The Python package, the AI SDK package and the web calculator all
+  do this, and the calculator's model list shows each shutdown date.
+
+### Added: warnings for announced shutdowns
+
+- **gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3 and o3-pro shut down on 11
+  December 2026**, and gpt-5.1 and gpt-5.4-nano on 1 April 2027 (OpenAI's
+  deprecations page). **gemini-4-argon shuts down on 15 December 2026**, after
+  which Google answers it with gemini-4-carbon at the same price. Every event
+  for these models says so before the date. After it, a model with no successor
+  keeps its last published price and the warning says that instead.
+- `scripts/check_registry_freshness.py` checks the new fields: a shutdown date
+  written YYYY-MM-DD with an https source, and a successor that has its own
+  pricing and energy rows and is not rerouted itself.
+
+### Changed: wording that claimed more than Vetch knows
+
+- **RAG-001 is now "Long Inputs for Short Outputs".** It fires on a high
+  input:output ratio, and Vetch sees token counts only, so it cannot tell
+  whether the context came from retrieval. The code stays `RAG-001`.
+- **Audit reports label each finding's "Signal strength"**, which is what the
+  old "Confidence" label meant. The JSON field is still `confidence`.
+- **QUICKSTART-LOCAL said Vetch "measures your actual local energy
+  consumption".** Vetch estimates it. A calibration fits per-token rates to your
+  own hardware's readings: the card's energy counter on an NVIDIA GPU, or
+  Apple's own power estimates on Apple Silicon. The page now says so.
+- **The methodology said Tier 0 calibration works on AMD GPUs through
+  rocm-smi.** Nothing in Vetch reads rocm-smi, so that claim is gone: Tier 0
+  needs an NVIDIA GPU or Apple Silicon.
+- **docs/audit-report.md said the full audit report was planned.** It now lists
+  what `vetch audit` prints today and marks which planned sections are partly
+  built.
+- **The README says what else Vetch is:** LLM observability that never stores a
+  prompt, exported to the tracing backend you already use. It also says that the
+  stall actions do not reach calls made through the native `ollama` package yet.
+- **The OpenTelemetry guide installs `vetch[otel]`**, which already bundles the
+  SDK and the OTLP exporter that the guide listed by hand.
+
+### Removed
+
+- **One script copies the registry into the AI SDK package:**
+  `scripts/sync_ai_sdk_registries.py` checks, and with `--fix` it copies.
+  `scripts/sync_js_registry.py` is gone. It skipped `model_capabilities.json`,
+  although CI's check told you to fix that file with it.
+- **Seven functions that nothing called:** an older copy of tag redaction, the
+  tag allowlist and cardinality tracking in `vetch.config` (`redact_tags`,
+  `filter_tags_by_allowlist`, `check_tag_cardinality`), two unused Vertex AI
+  wrappers and two private helpers. The tag settings work as before: the code
+  that applies them is `process_tags_single_pass`.
+
 ### Release process
 
 - **Every release gets a GitHub release page**, with the version's CHANGELOG

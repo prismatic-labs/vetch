@@ -593,11 +593,13 @@ def generate_advisories(stats: SessionStats) -> list[Advisory]:
         advisories.append(Advisory(
             code="RAG-001",
             severity="INFO",
-            title="Heavy RAG Pattern Detected",
+            title="Long Inputs for Short Outputs",
             description=(
-                f"Average Input:Output ratio is {ratio:.1f}:1. "
-                "Ensure your retriever is optimized. "
-                "Consider compressing context or using a smaller model for the reading phase."
+                f"Average input:output ratio is {ratio:.1f}:1. Vetch sees token counts "
+                "only, so it cannot tell whether this context comes from retrieval. If it "
+                "does, check how many chunks each call sends and whether the answer uses "
+                "them; either way, consider compressing the context or reading it with a "
+                "smaller model."
             )
         ))
 

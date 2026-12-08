@@ -52,7 +52,7 @@ vetch audit --format json
 ```
 [WARNING] STALL-001 [security signal] - Agentic Stall Detected
 Scope: session:67329baa-...
-Confidence: high
+Signal strength: high
 Description: 20 of last 20 calls produced <5 output tokens (100% of window), and 100%
 had the same input length. This suggests a stalled agentic loop ...
 Observed avoidable cost: $0.09
@@ -61,7 +61,7 @@ confirming the low-output loop is not expected behaviour.
 
 [WARNING] CACHE-002 - Prompt caching opportunity not used
 Scope: session:67329baa-...
-Confidence: high
+Signal strength: high
 Description: 100% of requests share identical input token counts, but 100% of recent
 calls had no cache reads. ...
 ```

@@ -1,55 +1,67 @@
 #!/usr/bin/env python3
-"""Verify Python registry JSON matches packages/vetch-ai-sdk snapshots."""
+"""Check, or with --fix copy, the registry files the AI SDK package ships.
+
+packages/vetch-ai-sdk carries a copy of each Python registry file, so both
+packages compute the same numbers. The check compares the parsed JSON, and CI
+runs it. --fix copies each Python file that differs over its JS copy, byte for
+byte.
+
+    python scripts/sync_ai_sdk_registries.py          # check
+    python scripts/sync_ai_sdk_registries.py --fix    # copy what differs
+"""
 
 from __future__ import annotations
 
-import hashlib
+import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-PY_REGISTRY = REPO / "src" / "vetch" / "registry"
-TS_REGISTRY = REPO / "packages" / "vetch-ai-sdk" / "src" / "registry"
-FILES = ("energy.json", "pricing.json", "aliases.json", "wue.json", "model_capabilities.json")
-SENSING = ("global_averages.json", "region_zones.json")
+PY = REPO / "src" / "vetch"
+JS = REPO / "packages" / "vetch-ai-sdk" / "src"
+FILES = (
+    "registry/energy.json",
+    "registry/pricing.json",
+    "registry/aliases.json",
+    "registry/wue.json",
+    "registry/model_capabilities.json",
+    "sensing/global_averages.json",
+    "sensing/region_zones.json",
+)
 
 
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _normalize_json(path: Path) -> bytes:
-    return json.dumps(json.loads(path.read_text()), sort_keys=True).encode()
+def out_of_sync() -> list[str]:
+    """The registry files whose JS copy is missing or holds different JSON."""
+    stale = []
+    for name in FILES:
+        copy = JS / name
+        if not copy.exists() or json.loads((PY / name).read_text()) != json.loads(copy.read_text()):
+            stale.append(name)
+    return stale
 
 
 def main() -> int:
-    errors: list[str] = []
-    for name in FILES:
-        py_path = PY_REGISTRY / name
-        ts_path = TS_REGISTRY / name
-        if not py_path.exists() or not ts_path.exists():
-            errors.append(f"missing file for {name}")
-            continue
-        if _normalize_json(py_path) != _normalize_json(ts_path):
-            errors.append(
-                f"{name}: content drift (run: cp src/vetch/registry/{name} "
-                f"packages/vetch-ai-sdk/src/registry/{name})"
-            )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fix", action="store_true", help="copy the Python files that differ")
+    args = parser.parse_args()
 
-    for name in SENSING:
-        py_sensing = REPO / "src" / "vetch" / "sensing" / name
-        ts_sensing = REPO / "packages" / "vetch-ai-sdk" / "src" / "sensing" / name
-        if not ts_sensing.exists() or _normalize_json(py_sensing) != _normalize_json(ts_sensing):
-            errors.append(f"{name}: content drift (run: python scripts/sync_js_registry.py --fix)")
-
-    if errors:
-        print("AI SDK registry sync check FAILED:", file=sys.stderr)
-        for err in errors:
-            print(f"  - {err}", file=sys.stderr)
+    stale = out_of_sync()
+    if args.fix:
+        for name in stale:
+            (JS / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(PY / name, JS / name)
+            print(f"  copied {name}")
+        print(f"{len(stale)} of {len(FILES)} registry files copied into packages/vetch-ai-sdk/src.")
+        return 0
+    if stale:
+        print("The AI SDK package's registry copies differ from Python's:", file=sys.stderr)
+        for name in stale:
+            print(f"  - {name}", file=sys.stderr)
+        print("Run: python scripts/sync_ai_sdk_registries.py --fix", file=sys.stderr)
         return 1
-
-    print("AI SDK registry snapshots match Python registries.")
+    print("The AI SDK package's registry copies match the Python registry.")
     return 0
 
 
