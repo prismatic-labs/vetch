@@ -44,6 +44,11 @@ def fail_open_metering(func: Any) -> Any:
         try:
             return func(*args, **kwargs)
         except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
+            # A kill is Vetch refusing the call. Metering must not swallow it.
+            from vetch.exceptions import VetchInterrupt
+
+            if isinstance(e, VetchInterrupt):
+                raise
             logger.warning(
                 "vetch: metering hook %s failed (%s); continuing without tracking",
                 getattr(func, "__name__", "?"),

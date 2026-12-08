@@ -28,11 +28,12 @@ from weakref import WeakKeyDictionary
 from vetch._instrumentation import (
     HookedOriginal,
     hook_method,
+    invoke_with_stall,
+    invoke_with_stall_async,
     is_metered,
     original_of,
     report_not_hooked,
 )
-from vetch._stall import apply_stall_action, looks_like_param_mismatch
 from vetch._streams import (
     AsyncStreamMixin,
     BaseStreamWrapper,
@@ -144,6 +145,10 @@ def _observe_result(result: Any, kwargs: dict[str, Any], observe: Any, is_stream
     try:
         return observe(result)
     except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
+        from vetch.exceptions import VetchInterrupt
+
+        if isinstance(e, VetchInterrupt):
+            raise
         logger.warning("vetch: could not meter the call (%s); continuing without tracking", e)
         return result
 
@@ -180,48 +185,28 @@ class _WeakChatWrapper:
         original = self._originals_dict[completions]
 
         from vetch.capabilities import stage_request_tools
+        from vetch.exceptions import VetchInterrupt
 
         stage_request_tools(self._provider, kwargs)
-        ctx = get_active_context()
-
-        # v0.4.0: Stall circuit breaker. May raise StallDetected for "kill"
-        # action or mutate kwargs["model"] for "reroute" action.
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
-
         is_stream = bool(kwargs.get("stream", False))
         hide_usage_chunk = False
 
-        if is_stream:
-            hide_usage_chunk = _request_stream_usage(kwargs)
+        def before_call() -> None:
+            nonlocal hide_usage_chunk
+            if is_stream:
+                hide_usage_chunk = _request_stream_usage(kwargs)
 
-        try:
+        def invoke() -> Any:
             result = original(completions, *args, **kwargs)
             return _meter_chat_result(
                 result, args, kwargs, self._provider, StreamWrapper, hide_usage_chunk
             )
 
+        try:
+            return invoke_with_stall(invoke, kwargs, before_call=before_call)
+        except VetchInterrupt:
+            raise
         except Exception as e:
-            # Fail-open reroute: if the substituted model rejected the call
-            # (e.g. parameter mismatch), retry with the original model so
-            # the user's app keeps working.
-            if rerouted and original_model and looks_like_param_mismatch(e):
-                ctx = get_active_context()
-                if ctx is not None:
-                    ctx.warnings.append(
-                        f"STALL-001 reroute failed ({type(e).__name__}); "
-                        f"falling back to original model {original_model}"
-                    )
-                kwargs["model"] = original_model
-                try:
-                    result = original(completions, *args, **kwargs)
-                    return _meter_chat_result(
-                        result, args, kwargs, self._provider, StreamWrapper, hide_usage_chunk
-                    )
-                except Exception as fallback_err:
-                    _on_create_error(fallback_err, provider=self._provider)
-                    raise
             _on_create_error(e, provider=self._provider)
             raise
 
@@ -252,50 +237,28 @@ class _WeakAsyncChatWrapper:
         original = self._originals_dict[completions]
 
         from vetch.capabilities import stage_request_tools
+        from vetch.exceptions import VetchInterrupt
 
         stage_request_tools(self._provider, kwargs)
-        ctx = get_active_context()
-
-        # v0.4.0: Stall circuit breaker.
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
-
         is_stream = bool(kwargs.get("stream", False))
         hide_usage_chunk = False
 
-        if is_stream:
-            hide_usage_chunk = _request_stream_usage(kwargs)
+        def before_call() -> None:
+            nonlocal hide_usage_chunk
+            if is_stream:
+                hide_usage_chunk = _request_stream_usage(kwargs)
 
-        try:
+        async def invoke() -> Any:
             result = await original(completions, *args, **kwargs)
             return _meter_chat_result(
                 result, args, kwargs, self._provider, AsyncStreamWrapper, hide_usage_chunk
             )
 
+        try:
+            return await invoke_with_stall_async(invoke, kwargs, before_call=before_call)
+        except VetchInterrupt:
+            raise
         except Exception as e:
-            # Fail-open reroute (see sync wrapper for rationale).
-            if rerouted and original_model and looks_like_param_mismatch(e):
-                ctx = get_active_context()
-                if ctx is not None:
-                    ctx.warnings.append(
-                        f"STALL-001 reroute failed ({type(e).__name__}); "
-                        f"falling back to original model {original_model}"
-                    )
-                kwargs["model"] = original_model
-                try:
-                    result = await original(completions, *args, **kwargs)
-                    return _meter_chat_result(
-                        result,
-                        args,
-                        kwargs,
-                        self._provider,
-                        AsyncStreamWrapper,
-                        hide_usage_chunk,
-                    )
-                except Exception as fallback_err:
-                    _on_create_error(fallback_err, provider=self._provider)
-                    raise
             _on_create_error(e, provider=self._provider)
             raise
 
@@ -329,11 +292,17 @@ class _WeakEmbeddingsWrapper:
 
         original = self._originals_dict[embeddings]
 
-        try:
+        from vetch.exceptions import VetchInterrupt
+
+        def invoke() -> Any:
             result = original(embeddings, *args, **kwargs)
             _after_embeddings_create(result, *args, _vetch_provider=self._provider, **kwargs)
             return result
 
+        try:
+            return invoke_with_stall(invoke, kwargs)
+        except VetchInterrupt:
+            raise
         except Exception as e:
             _on_embeddings_error(e, _vetch_provider=self._provider)
             raise
@@ -368,11 +337,17 @@ class _WeakAsyncEmbeddingsWrapper:
 
         original = self._originals_dict[embeddings]
 
-        try:
+        from vetch.exceptions import VetchInterrupt
+
+        async def invoke() -> Any:
             result = await original(embeddings, *args, **kwargs)
             _after_embeddings_create(result, *args, _vetch_provider=self._provider, **kwargs)
             return result
 
+        try:
+            return await invoke_with_stall_async(invoke, kwargs)
+        except VetchInterrupt:
+            raise
         except Exception as e:
             _on_embeddings_error(e, _vetch_provider=self._provider)
             raise
@@ -411,37 +386,20 @@ class _WeakResponsesWrapper:
         mark_call_start()
 
         original = self._originals_dict[responses][self._method_name]
-        ctx = get_active_context()
 
-        # Stall circuit breaker (parity with chat): may raise for "kill" or
-        # mutate kwargs["model"] for "reroute".
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
+        from vetch.exceptions import VetchInterrupt
 
-        try:
+        def invoke() -> Any:
             result = original(responses, *args, **kwargs)
             return _meter_responses_result(
                 result, args, kwargs, self._provider, ResponsesStreamWrapper
             )
 
+        try:
+            return invoke_with_stall(invoke, kwargs)
+        except VetchInterrupt:
+            raise
         except Exception as e:
-            if rerouted and original_model and looks_like_param_mismatch(e):
-                ctx = get_active_context()
-                if ctx is not None:
-                    ctx.warnings.append(
-                        f"STALL-001 reroute failed ({type(e).__name__}); "
-                        f"falling back to original model {original_model}"
-                    )
-                kwargs["model"] = original_model
-                try:
-                    result = original(responses, *args, **kwargs)
-                    return _meter_responses_result(
-                        result, args, kwargs, self._provider, ResponsesStreamWrapper
-                    )
-                except Exception as fallback_err:
-                    _on_create_error(fallback_err, provider=self._provider)
-                    raise
             _on_create_error(e, provider=self._provider)
             raise
 
@@ -473,35 +431,20 @@ class _WeakAsyncResponsesWrapper:
         mark_call_start()
 
         original = self._originals_dict[responses][self._method_name]
-        ctx = get_active_context()
 
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
+        from vetch.exceptions import VetchInterrupt
 
-        try:
+        async def invoke() -> Any:
             result = await original(responses, *args, **kwargs)
             return _meter_responses_result(
                 result, args, kwargs, self._provider, AsyncResponsesStreamWrapper
             )
 
+        try:
+            return await invoke_with_stall_async(invoke, kwargs)
+        except VetchInterrupt:
+            raise
         except Exception as e:
-            if rerouted and original_model and looks_like_param_mismatch(e):
-                ctx = get_active_context()
-                if ctx is not None:
-                    ctx.warnings.append(
-                        f"STALL-001 reroute failed ({type(e).__name__}); "
-                        f"falling back to original model {original_model}"
-                    )
-                kwargs["model"] = original_model
-                try:
-                    result = await original(responses, *args, **kwargs)
-                    return _meter_responses_result(
-                        result, args, kwargs, self._provider, AsyncResponsesStreamWrapper
-                    )
-                except Exception as fallback_err:
-                    _on_create_error(fallback_err, provider=self._provider)
-                    raise
             _on_create_error(e, provider=self._provider)
             raise
 

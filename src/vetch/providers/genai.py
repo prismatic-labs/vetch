@@ -27,11 +27,12 @@ from weakref import WeakKeyDictionary
 from vetch._instrumentation import (
     HookedOriginal,
     hook_method,
+    invoke_with_stall,
+    invoke_with_stall_async,
     is_metered,
     original_of,
     report_not_hooked,
 )
-from vetch._stall import apply_stall_action, looks_like_param_mismatch
 from vetch._streams import (
     AsyncStreamMixin,
     BaseStreamWrapper,
@@ -214,42 +215,28 @@ class _WeakMethodWrapper:
 
         # Auto-create context if needed, or use existing manual wrap() context
         with auto_context_for_instrumented_call("google_genai"):
-            # v0.4.0: Stall circuit breaker. Only applied to generation
-            # methods — embeddings won't ever trigger STALL-001 and we
-            # don't want to substitute an embedding model.
-            rerouted = False
-            original_model: str | None = None
             if "generate_content" in self._method_name:
                 from vetch.capabilities import stage_request_tools
 
                 stage_request_tools("google_genai", kwargs)
-                ctx = get_active_context()
-                rerouted, original_model = apply_stall_action(kwargs, ctx)
-                if rerouted and original_model and ctx is not None:
-                    ctx.attribution_model = original_model
 
-            try:
+            from vetch.exceptions import VetchInterrupt
+
+            def invoke() -> Any:
                 if isinstance(original, tuple):
                     orig_func, orig_self = original
-                    response = orig_func(orig_self, *args, **kwargs)
-                else:
-                    response = original(*args, **kwargs)
+                    return orig_func(orig_self, *args, **kwargs)
+                return original(*args, **kwargs)
+
+            try:
+                response = invoke_with_stall(
+                    invoke, kwargs, note_mismatch=_record_reroute_fallback
+                )
+            except VetchInterrupt:
+                raise
             except Exception as e:
-                if rerouted and original_model and looks_like_param_mismatch(e):
-                    _record_reroute_fallback(e, original_model)
-                    kwargs["model"] = original_model
-                    try:
-                        if isinstance(original, tuple):
-                            orig_func, orig_self = original
-                            response = orig_func(orig_self, *args, **kwargs)
-                        else:
-                            response = original(*args, **kwargs)
-                    except Exception as retry_e:
-                        _capture_genai_error(kwargs.get("model"), retry_e)
-                        raise
-                else:
-                    _capture_genai_error(kwargs.get("model"), e)
-                    raise
+                _capture_genai_error(kwargs.get("model"), e)
+                raise
 
             # If the response is a stream (has __next__ but no usage_metadata),
             # wrap it so usage is captured at iteration time.
@@ -285,40 +272,28 @@ class _WeakAsyncMethodWrapper:
 
         # Auto-create context if needed, or use existing manual wrap() context
         async with async_auto_context_for_instrumented_call("google_genai"):
-            # v0.4.0: Stall circuit breaker. Generation methods only.
-            rerouted = False
-            original_model: str | None = None
             if "generate_content" in self._method_name:
                 from vetch.capabilities import stage_request_tools
 
                 stage_request_tools("google_genai", kwargs)
-                ctx = get_active_context()
-                rerouted, original_model = apply_stall_action(kwargs, ctx)
-                if rerouted and original_model and ctx is not None:
-                    ctx.attribution_model = original_model
 
-            try:
+            from vetch.exceptions import VetchInterrupt
+
+            async def invoke() -> Any:
                 if isinstance(original, tuple):
                     orig_func, orig_self = original
-                    response = await orig_func(orig_self, *args, **kwargs)
-                else:
-                    response = await original(*args, **kwargs)
+                    return await orig_func(orig_self, *args, **kwargs)
+                return await original(*args, **kwargs)
+
+            try:
+                response = await invoke_with_stall_async(
+                    invoke, kwargs, note_mismatch=_record_reroute_fallback
+                )
+            except VetchInterrupt:
+                raise
             except Exception as e:
-                if rerouted and original_model and looks_like_param_mismatch(e):
-                    _record_reroute_fallback(e, original_model)
-                    kwargs["model"] = original_model
-                    try:
-                        if isinstance(original, tuple):
-                            orig_func, orig_self = original
-                            response = await orig_func(orig_self, *args, **kwargs)
-                        else:
-                            response = await original(*args, **kwargs)
-                    except Exception as retry_e:
-                        _capture_genai_error(kwargs.get("model"), retry_e)
-                        raise
-                else:
-                    _capture_genai_error(kwargs.get("model"), e)
-                    raise
+                _capture_genai_error(kwargs.get("model"), e)
+                raise
 
             # If the response is an async stream, wrap it for deferred capture.
             if hasattr(response, "__anext__") and not hasattr(response, "usage_metadata"):
@@ -380,12 +355,14 @@ class _WeakEmbedWrapper:
 
         # Auto-create context if needed, or use existing manual wrap() context
         with auto_context_for_instrumented_call("google_genai"):
-            if isinstance(original, tuple):
-                orig_func, orig_self = original
-                response = orig_func(orig_self, *args, **kwargs)
-            else:
-                response = original(*args, **kwargs)
 
+            def invoke() -> Any:
+                if isinstance(original, tuple):
+                    orig_func, orig_self = original
+                    return orig_func(orig_self, *args, **kwargs)
+                return original(*args, **kwargs)
+
+            response = invoke_with_stall(invoke, kwargs, note_mismatch=_record_reroute_fallback)
             _capture_genai_embedding(response, kwargs)
             return response
 

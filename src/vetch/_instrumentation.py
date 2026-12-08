@@ -30,6 +30,7 @@ from contextvars import ContextVar
 from importlib.machinery import ModuleSpec
 from typing import Any
 
+from vetch._stall import apply_stall_action, looks_like_param_mismatch
 from vetch.proxy import is_vetch_patched
 
 logger = logging.getLogger(__name__)
@@ -210,6 +211,112 @@ def is_method_hook(method: Any) -> bool:
 def is_metered(method: Any) -> bool:
     """True if calls through this attribute are recorded without further patching."""
     return is_vetch_patched(method) and (not is_method_hook(method) or is_instrumented())
+
+
+def _stall_before(kwargs: dict[str, Any]) -> tuple[bool, str | None]:
+    """The one stall decision. A kill propagates; any other error degrades and proceeds."""
+    from vetch.context import get_active_context
+    from vetch.exceptions import StallDetected
+
+    ctx = get_active_context()
+    try:
+        rerouted, original_model = apply_stall_action(kwargs, ctx)
+        if rerouted and original_model and ctx is not None:
+            ctx.attribution_model = original_model
+        return bool(rerouted), original_model if isinstance(original_model, str) else None
+    except StallDetected:
+        raise
+    except Exception:
+        if ctx is not None:
+            ctx.stall_check_degraded = True
+        return False, None
+
+
+def _note_reroute_failure(exc: Exception, original_model: str) -> None:
+    from vetch.context import get_active_context
+
+    ctx = get_active_context()
+    if ctx is None:
+        return
+    ctx.warnings.append(
+        f"STALL-001 reroute failed ({type(exc).__name__}); "
+        f"falling back to original model {original_model}"
+    )
+
+
+def _retry_reroute(
+    exc: Exception,
+    kwargs: dict[str, Any],
+    rerouted: bool,
+    original_model: str | None,
+    retry: bool,
+    note_mismatch: Callable[[Exception, str], None] | None,
+) -> bool:
+    from vetch.exceptions import VetchInterrupt
+
+    if isinstance(exc, VetchInterrupt):
+        return False
+    if not (retry and rerouted and original_model and looks_like_param_mismatch(exc)):
+        return False
+    if note_mismatch is not None:
+        note_mismatch(exc, original_model)
+    else:
+        _note_reroute_failure(exc, original_model)
+    kwargs["model"] = original_model
+    return True
+
+
+def invoke_with_stall(
+    invoke: Callable[[], Any],
+    kwargs: dict[str, Any],
+    *,
+    retry: bool = True,
+    note_mismatch: Callable[[Exception, str], None] | None = None,
+    before_call: Callable[[], None] | None = None,
+) -> Any:
+    """Run one metered call after the shared stall check.
+
+    ``retry`` is false for ``messages.stream``, which has no parameter-mismatch
+    retry. ``before_call`` runs once, after a reroute and before either attempt,
+    so a stream can ask for a usage chunk on both.
+    """
+    from vetch.exceptions import VetchInterrupt
+
+    rerouted, original_model = _stall_before(kwargs)
+    if before_call is not None:
+        before_call()
+    try:
+        return invoke()
+    except VetchInterrupt:
+        raise
+    except Exception as exc:
+        if not _retry_reroute(exc, kwargs, rerouted, original_model, retry, note_mismatch):
+            raise
+        return invoke()
+
+
+async def invoke_with_stall_async(
+    invoke: Callable[[], Any],
+    kwargs: dict[str, Any],
+    *,
+    retry: bool = True,
+    note_mismatch: Callable[[Exception, str], None] | None = None,
+    before_call: Callable[[], None] | None = None,
+) -> Any:
+    """Async form of :func:`invoke_with_stall`."""
+    from vetch.exceptions import VetchInterrupt
+
+    rerouted, original_model = _stall_before(kwargs)
+    if before_call is not None:
+        before_call()
+    try:
+        return await invoke()
+    except VetchInterrupt:
+        raise
+    except Exception as exc:
+        if not _retry_reroute(exc, kwargs, rerouted, original_model, retry, note_mismatch):
+            raise
+        return await invoke()
 
 
 def original_of(method: Any) -> Any:

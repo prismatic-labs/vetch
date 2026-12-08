@@ -123,6 +123,8 @@ class TrackingContext:
     pending_tools_offered: list[CapabilityRef] | None = field(default=None, repr=False)
     pending_tool_schema_tokens: dict[str, int] | None = field(default=None, repr=False)
     attribution_model: str | None = field(default=None, repr=False)
+    # The stall check failed open. The call still runs; its event is degraded.
+    stall_check_degraded: bool = field(default=False, repr=False)
 
     # One wrap() can hold several calls. ``captured_call`` is the latest; when a
     # new call is captured, the previous one is handed to this hook so that it

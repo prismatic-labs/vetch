@@ -889,6 +889,8 @@ class VetchContext:
         cache_cost_saving_usd = metrics.cache_cost_saving_usd
         cache_carbon_saving_g = metrics.cache_carbon_saving_g
         tracking_degraded = metrics.tracking_degraded
+        if self._tracking_ctx is not None and self._tracking_ctx.stall_check_degraded:
+            tracking_degraded = True
         request_fingerprint = metrics.request_fingerprint
 
         # Combine all warnings (from prepare_inference_metrics and captured call)

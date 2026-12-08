@@ -26,11 +26,12 @@ from weakref import WeakKeyDictionary
 from vetch._instrumentation import (
     HookedOriginal,
     hook_method,
+    invoke_with_stall,
+    invoke_with_stall_async,
     is_metered,
     original_of,
     report_not_hooked,
 )
-from vetch._stall import apply_stall_action, looks_like_param_mismatch
 from vetch._streams import (
     AsyncStreamMixin,
     BaseStreamWrapper,
@@ -100,45 +101,26 @@ class _WeakGenerateWrapper:
         original = _bind(originals.generate, model)
         model_name = extract_model(model)
 
-        # v0.4.0: Stall circuit breaker. Vertex AI binds the model name to
-        # the GenerativeModel instance (not kwargs), so "reroute" degrades to
-        # a no-op with a warning. "kill"/"warn"/"log" all work normally.
+        # The model name lives on the GenerativeModel, not in kwargs, so a
+        # reroute cannot substitute it. Kill, log and warn still run.
         from vetch.capabilities import stage_request_tools
+        from vetch.exceptions import VetchInterrupt
 
         stage_request_tools("vertexai", kwargs)
-        ctx = get_active_context()
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
-
         is_stream = kwargs.get("stream", False)
 
-        try:
+        def invoke() -> Any:
             result = original(*args, **kwargs)
-
             if is_stream:
-                return StreamWrapper(
-                    result, model_name, region=infer_vertex_region(model)
-                )
-
+                return StreamWrapper(result, model_name, region=infer_vertex_region(model))
             _after_generate(result, model, *args, **kwargs)
             return result
 
+        try:
+            return invoke_with_stall(invoke, kwargs, note_mismatch=_record_reroute_fallback)
+        except VetchInterrupt:
+            raise
         except Exception as e:
-            if rerouted and original_model and looks_like_param_mismatch(e):
-                _record_reroute_fallback(e, original_model)
-                kwargs["model"] = original_model
-                try:
-                    result = original(*args, **kwargs)
-                    if is_stream:
-                        return StreamWrapper(
-                    result, model_name, region=infer_vertex_region(model)
-                )
-                    _after_generate(result, model, *args, **kwargs)
-                    return result
-                except Exception as fallback_err:
-                    _on_generate_error(fallback_err)
-                    raise
             _on_generate_error(e)
             raise
 
@@ -162,43 +144,28 @@ class _WeakGenerateAsyncWrapper:
         original = _bind(originals.generate_async, model)
         model_name = extract_model(model)
 
-        # v0.4.0: Stall circuit breaker.
+        # The model name lives on the GenerativeModel, not in kwargs, so a
+        # reroute cannot substitute it. Kill, log and warn still run.
         from vetch.capabilities import stage_request_tools
+        from vetch.exceptions import VetchInterrupt
 
         stage_request_tools("vertexai", kwargs)
-        ctx = get_active_context()
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
-
         is_stream = kwargs.get("stream", False)
 
-        try:
+        async def invoke() -> Any:
             result = await original(*args, **kwargs)
-
             if is_stream:
-                return AsyncStreamWrapper(
-                    result, model_name, region=infer_vertex_region(model)
-                )
-
+                return AsyncStreamWrapper(result, model_name, region=infer_vertex_region(model))
             _after_generate(result, model, *args, **kwargs)
             return result
 
+        try:
+            return await invoke_with_stall_async(
+                invoke, kwargs, note_mismatch=_record_reroute_fallback
+            )
+        except VetchInterrupt:
+            raise
         except Exception as e:
-            if rerouted and original_model and looks_like_param_mismatch(e):
-                _record_reroute_fallback(e, original_model)
-                kwargs["model"] = original_model
-                try:
-                    result = await original(*args, **kwargs)
-                    if is_stream:
-                        return AsyncStreamWrapper(
-                    result, model_name, region=infer_vertex_region(model)
-                )
-                    _after_generate(result, model, *args, **kwargs)
-                    return result
-                except Exception as fallback_err:
-                    _on_generate_error(fallback_err)
-                    raise
             _on_generate_error(e)
             raise
 

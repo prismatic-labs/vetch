@@ -24,11 +24,12 @@ from weakref import WeakKeyDictionary
 from vetch._instrumentation import (
     HookedOriginal,
     hook_method,
+    invoke_with_stall,
+    invoke_with_stall_async,
     is_metered,
     original_of,
     report_not_hooked,
 )
-from vetch._stall import apply_stall_action, looks_like_param_mismatch
 from vetch._streams import (
     AsyncStreamMixin,
     BaseStreamWrapper,
@@ -117,35 +118,19 @@ class _WeakMessagesWrapper:
         bound_args = args if hasattr(original, "__self__") else (messages, *args)
 
         from vetch.capabilities import stage_request_tools
+        from vetch.exceptions import VetchInterrupt
 
         stage_request_tools("anthropic", kwargs)
-        ctx = get_active_context()
 
-        # v0.4.0: Stall circuit breaker.
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
-
-        try:
+        def invoke() -> Any:
             result = original(*bound_args, **kwargs)
             return _meter_result(result, kwargs, StreamWrapper)
 
+        try:
+            return invoke_with_stall(invoke, kwargs)
+        except VetchInterrupt:
+            raise
         except Exception as e:
-            # Fail-open reroute: retry with original model on param mismatch.
-            if rerouted and original_model and looks_like_param_mismatch(e):
-                ctx = get_active_context()
-                if ctx is not None:
-                    ctx.warnings.append(
-                        f"STALL-001 reroute failed ({type(e).__name__}); "
-                        f"falling back to original model {original_model}"
-                    )
-                kwargs["model"] = original_model
-                try:
-                    result = original(*bound_args, **kwargs)
-                    return _meter_result(result, kwargs, StreamWrapper)
-                except Exception as fallback_err:
-                    _on_create_error(fallback_err)
-                    raise
             _on_create_error(e)
             raise
 
@@ -169,35 +154,19 @@ class _WeakAsyncMessagesWrapper:
         bound_args = args if hasattr(original, "__self__") else (messages, *args)
 
         from vetch.capabilities import stage_request_tools
+        from vetch.exceptions import VetchInterrupt
 
         stage_request_tools("anthropic", kwargs)
-        ctx = get_active_context()
 
-        # v0.4.0: Stall circuit breaker.
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
-
-        try:
+        async def invoke() -> Any:
             result = await original(*bound_args, **kwargs)
             return _meter_result(result, kwargs, AsyncStreamWrapper)
 
+        try:
+            return await invoke_with_stall_async(invoke, kwargs)
+        except VetchInterrupt:
+            raise
         except Exception as e:
-            # Fail-open reroute: retry with original model on param mismatch.
-            if rerouted and original_model and looks_like_param_mismatch(e):
-                ctx = get_active_context()
-                if ctx is not None:
-                    ctx.warnings.append(
-                        f"STALL-001 reroute failed ({type(e).__name__}); "
-                        f"falling back to original model {original_model}"
-                    )
-                kwargs["model"] = original_model
-                try:
-                    result = await original(*bound_args, **kwargs)
-                    return _meter_result(result, kwargs, AsyncStreamWrapper)
-                except Exception as fallback_err:
-                    _on_create_error(fallback_err)
-                    raise
             _on_create_error(e)
             raise
 
@@ -692,15 +661,15 @@ class _WeakMessagesStreamWrapper:
         from vetch.capabilities import stage_request_tools
 
         stage_request_tools("anthropic", kwargs)
-        ctx = get_active_context()
-        rerouted, original_model = apply_stall_action(kwargs, ctx)
-        if rerouted and original_model and ctx is not None:
-            ctx.attribution_model = original_model
 
-        manager = original(messages, *args, **kwargs)
-        if hasattr(manager, "__aenter__"):
-            return _AsyncStreamManager(manager, kwargs)
-        return _StreamManager(manager, kwargs)
+        def invoke() -> Any:
+            manager = original(messages, *args, **kwargs)
+            if hasattr(manager, "__aenter__"):
+                return _AsyncStreamManager(manager, kwargs)
+            return _StreamManager(manager, kwargs)
+
+        # messages.stream has no parameter-mismatch retry.
+        return invoke_with_stall(invoke, kwargs, retry=False)
 
 
 def _patched_methods() -> tuple[tuple[str, WeakKeyDictionary[Any, Any]], ...]:

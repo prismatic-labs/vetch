@@ -1,69 +1,30 @@
-"""Stall handling today.
+"""One stall check for every metered call.
 
-STALL-001 is decided in ``src/vetch/_stall.py``. Each provider wrapper copies
-the call to ``apply_stall_action`` instead of sharing one. There are eleven
-copies. ``providers/ollama.py`` has none, so ``set_stall_action("kill")`` does
-not stop a native Ollama call.
+``invoke_with_stall`` in ``src/vetch/_instrumentation.py`` is the only place
+that calls ``apply_stall_action``. Native Ollama (``Client`` and
+``AsyncClient``, ``chat`` and ``generate``, streaming or not), OpenAI
+embeddings, and GenAI ``embed_content`` go through it, as do the calls that
+were already checked.
 
-A streaming flag on ``create`` or ``generate_content`` is the same call site
-as the non-streaming method. ``parse`` shares the wrapper of ``create``.
+``log`` and ``warn`` let the next call through with the requested model.
+``warn`` also logs STALL-001. ``kill`` raises ``StallDetected`` before the
+SDK method runs. ``reroute`` substitutes the fallback model, then retries the
+original model when the error looks like a parameter mismatch.
 
-- ``src/vetch/providers/openai.py:189`` sync ``chat.completions.create`` and
-  ``chat.completions.parse``. ``stream=True`` is the same call.
-- ``src/vetch/providers/openai.py:260`` async chat ``create`` and ``parse``.
-  ``stream=True`` is the same call.
-- ``src/vetch/providers/openai.py:418`` sync ``responses.create`` and
-  ``responses.parse``. ``stream=True`` is the same call.
-- ``src/vetch/providers/openai.py:478`` async responses ``create`` and
-  ``parse``. ``stream=True`` is the same call.
-- ``src/vetch/providers/anthropic.py:125`` sync ``messages.create`` and
-  ``messages.parse``. ``stream=True`` is the same call.
-- ``src/vetch/providers/anthropic.py:177`` async ``messages.create`` and
-  ``messages.parse``. ``stream=True`` is the same call.
-- ``src/vetch/providers/anthropic.py:696`` ``messages.stream``. One sync
-  wrapper for both clients. An object with ``__aenter__`` is the async manager.
-- ``src/vetch/providers/genai.py:227`` sync ``models.generate_content`` and
-  ``models.generate_content_stream``.
-- ``src/vetch/providers/genai.py:296`` async ``aio.models.generate_content``
-  and ``aio.models.generate_content_stream``.
-- ``src/vetch/providers/vertexai.py:110`` sync
-  ``GenerativeModel.generate_content``. ``stream=True`` is the same call.
-- ``src/vetch/providers/vertexai.py:170`` async
-  ``GenerativeModel.generate_content_async``. ``stream=True`` is the same call.
+Two differences stay as they were:
 
-The copies are the same idea and not the same code:
+- ``messages.stream`` does not retry. The SDK receives the fallback and the
+  parameter-mismatch error propagates.
+- Vertex cannot substitute a model. The name is bound to the
+  ``GenerativeModel`` and is not in ``kwargs``, so the call stays on that
+  model. ``kill``, ``log``, and ``warn`` still run.
 
-- Every copy except ``messages.stream`` retries the original model when a
-  rerouted call fails ``looks_like_param_mismatch``. The retry is the
-  ``except`` a few lines under each check (openai.py 209, 278, 429, 489;
-  anthropic.py 135, 187; genai.py 238, 307; vertexai.py 128, 188).
-  ``messages.stream`` calls the SDK immediately after the check and has no
-  retry.
-- GenAI runs the check only when the method name contains ``generate_content``,
-  so ``embed_content`` is not guarded. The check sits inside the auto-context
-  block. The other providers run it before opening a context, on whatever
-  context is already active. GenAI's reroute warning goes through
-  ``_record_reroute_fallback``. The others append the warning string inline.
-- Vertex cannot reroute. The model name is bound to the ``GenerativeModel``
-  instance and is not in ``kwargs``, so ``apply_stall_action`` leaves the call
-  on the original model. ``kill``, ``log``, and ``warn`` still run.
-- OpenAI chat, after the check and only when ``stream=True``, adds
-  ``stream_options.include_usage`` before the SDK call. Responses does not.
-- OpenAI embeddings (``_WeakEmbeddingsWrapper`` and
-  ``_WeakAsyncEmbeddingsWrapper``) have no check.
-- Azure OpenAI has no copy of its own. Its instrumentation calls the OpenAI
-  patcher, so an Azure call is checked there.
-- Native Ollama (``Client.chat``, ``Client.generate``, and the async client,
-  with or without ``stream=True``) never calls ``apply_stall_action``. An
-  Ollama server reached through the OpenAI SDK (``base_url`` on port 11434)
-  uses the OpenAI wrappers, so that call is checked.
-
-The tests below record that. ``log`` and ``warn`` let the next call through
-with the requested model; ``warn`` also logs STALL-001. ``kill`` raises
-``StallDetected`` before the SDK method runs. ``reroute`` records the model
-the SDK method receives and whether the parameter-mismatch retry runs.
-Native Ollama kill, OpenAI embeddings kill, and GenAI ``embed_content`` kill
-are expected failures: the single intervention point is what stops them.
+GenAI's reroute warning goes through ``_record_reroute_fallback`` (it logs
+and appends). The other providers append the warning on the active context.
+OpenAI chat still asks for a usage chunk once, after the check, when
+``stream=True``. Azure OpenAI has no check of its own; it uses the OpenAI
+patcher. An Ollama server reached through the OpenAI SDK uses that patcher
+too.
 """
 
 from __future__ import annotations
@@ -528,7 +489,7 @@ def test_warn_lets_the_next_call_through(case: _Case) -> None:
 
 
 def _reroute_today(name: str) -> str:
-    """What a reroute does on this case, before the single intervention point.
+    """What a reroute does on this case.
 
     ``retry`` substitutes the fallback, then a parameter-mismatch error runs
     the call again on the original model. ``fallback_once`` is
@@ -636,10 +597,6 @@ def test_native_ollama_log_lets_the_call_through(shape: str) -> None:
 
 
 @pytest.mark.parametrize("shape", _OLLAMA_SHAPES)
-@pytest.mark.xfail(
-    strict=True,
-    reason="native Ollama has no stall check; the 0.14 single intervention point fixes it",
-)
 def test_native_ollama_kill_stops_the_call(shape: str) -> None:
     sent, invoke, calls = _native_ollama(shape)
     _check("kill", sent, invoke, calls)
@@ -647,28 +604,20 @@ def test_native_ollama_kill_stops_the_call(shape: str) -> None:
 
 @pytest.mark.parametrize("shape", _OLLAMA_SHAPES)
 def test_native_ollama_warn_lets_the_call_through(shape: str) -> None:
-    # No stall check, so warn does not log. The call still uses the model we sent.
     sent, invoke, calls = _native_ollama(shape)
-    _check("warn", sent, invoke, calls, warn_logs=False)
+    _check("warn", sent, invoke, calls)
 
 
 @pytest.mark.parametrize("shape", _OLLAMA_SHAPES)
-def test_native_ollama_reroute_leaves_the_original_model(shape: str) -> None:
+def test_native_ollama_reroute_retries_the_original_model(shape: str) -> None:
     sent, invoke, calls = _native_ollama(shape)
     calls.reject_first = True
     set_stall_action("reroute", fallback_model=FALLBACK)
-    with pytest.raises(BadRequestError):
-        _stall_then(invoke)
-    assert [row.get("model") for row in calls.kwargs] == [sent["model"]]
+    _stall_then(invoke)
+    assert [row.get("model") for row in calls.kwargs] == [FALLBACK, sent["model"]]
 
 
 @pytest.mark.parametrize("async_call", [False, True], ids=["sync", "async"])
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "OpenAI embeddings have no stall check; the 0.14 single intervention point fixes it"
-    ),
-)
 def test_openai_embeddings_kill_stops_the_call(async_call: bool) -> None:
     calls = _Calls()
     method = _async_method(calls) if async_call else _sync_method(calls)
@@ -691,12 +640,6 @@ def test_openai_embeddings_kill_stops_the_call(async_call: bool) -> None:
         unpatch_openai_client(client)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "GenAI embed_content has no stall check; the 0.14 single intervention point fixes it"
-    ),
-)
 def test_genai_embed_content_kill_stops_the_call() -> None:
     calls = _Calls()
     client = _GenAI()
@@ -715,3 +658,68 @@ def test_genai_embed_content_kill_stops_the_call() -> None:
         _check("kill", sent, invoke, calls)
     finally:
         unpatch_genai_client(client)
+
+
+def test_error_inside_the_stall_check_marks_the_event_degraded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The host call still runs, and the event says tracking was degraded."""
+    calls = _Calls()
+    usage = SimpleNamespace(
+        prompt_tokens=1000,
+        completion_tokens=500,
+        total_tokens=1500,
+        prompt_tokens_details=None,
+        completion_tokens_details=None,
+    )
+    choice = SimpleNamespace(
+        message=SimpleNamespace(content="hi", tool_calls=None),
+        finish_reason="stop",
+    )
+
+    def method(_resource: Any, *_args: Any, **kwargs: Any) -> Any:
+        calls.note(kwargs)
+        return SimpleNamespace(model=MODEL, usage=usage, choices=[choice])
+
+    client = _OpenAI("https://api.openai.com/v1", method, _sync_method(_Calls()))
+    assert patch_openai_client(client)
+    sent = {"model": MODEL, "messages": [{"role": "user", "content": "hi"}]}
+
+    def boom() -> str:
+        raise RuntimeError("stall check broke")
+
+    try:
+        with vetch.wrap(region="us-east-1") as healthy:
+            client.chat.completions.create(**sent)
+        assert healthy.event is not None
+        assert healthy.event["tracking_degraded"] is False
+
+        monkeypatch.setattr("vetch.config.get_stall_action", boom)
+        with vetch.wrap(region="us-east-1") as degraded:
+            with Session(emit=False) as session:
+                _stall_a_session(session)
+                client.chat.completions.create(**sent)
+                assert get_active_context() is not None
+                assert get_active_context().stall_check_degraded is True
+        assert degraded.event is not None
+        assert degraded.event["tracking_degraded"] is True
+        assert len(calls.kwargs) == 2
+    finally:
+        unpatch_openai_client(client)
+
+
+def test_explicit_kill_is_not_swallowed_by_metering() -> None:
+    from vetch._streams import fail_open_metering
+
+    @fail_open_metering
+    def broken() -> None:
+        raise RuntimeError("metering broke")
+
+    assert broken() is None
+
+    @fail_open_metering
+    def killed() -> None:
+        raise StallDetected("stop")
+
+    with pytest.raises(StallDetected):
+        killed()

@@ -31,11 +31,11 @@ MODULE_LINES: dict[str, int] = {
     "src/vetch/calibration_store.py": 1610,
     "src/vetch/capabilities.py": 904,
     "src/vetch/cli.py": 1823,
-    "src/vetch/providers/anthropic.py": 892,
-    "src/vetch/providers/openai.py": 1532,
+    "src/vetch/providers/anthropic.py": 861,
+    "src/vetch/providers/openai.py": 1475,
     "src/vetch/stats.py": 929,
     "src/vetch/storage.py": 1529,
-    "src/vetch/wrapper.py": 1543,
+    "src/vetch/wrapper.py": 1545,
 }
 
 # Lines from the def through the last line of the function, nested defs included.
@@ -43,7 +43,7 @@ FUNCTION_LINES: dict[tuple[str, str], int] = {
     ("src/vetch/__init__.py", "__getattr__"): 140,
     ("src/vetch/__init__.py", "instrument"): 180,
     ("src/vetch/__init__.py", "uninstrument"): 125,
-    ("src/vetch/_stall.py", "apply_stall_action"): 162,
+    ("src/vetch/_stall.py", "apply_stall_action"): 164,
     ("src/vetch/advisory.py", "generate_advisories"): 480,
     ("src/vetch/audit_report.py", "_build_premium_findings"): 135,
     ("src/vetch/audit_report.py", "_format_markdown"): 114,
@@ -85,7 +85,7 @@ FUNCTION_LINES: dict[tuple[str, str], int] = {
     ("src/vetch/tools/calibration.py", "calibrate_from_measurement"): 114,
     ("src/vetch/tools/calibration.py", "explore_scenarios"): 123,
     ("src/vetch/wrapper.py", "VetchContext.__init__"): 161,
-    ("src/vetch/wrapper.py", "VetchContext._emit_event"): 513,
+    ("src/vetch/wrapper.py", "VetchContext._emit_event"): 515,
     ("src/vetch/wrapper.py", "record_usage"): 165,
 }
 

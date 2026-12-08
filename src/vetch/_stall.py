@@ -1,7 +1,7 @@
 """Stall circuit breaker helpers (v0.4.0).
 
 Internal module — not part of the public API. Provides the small shared logic
-that every provider wrapper calls before/around the actual LLM API call:
+that the shared hook calls before the actual LLM API call:
 
 - :func:`apply_stall_action` — Check whether the active session has a
   stall flag set, and take the configured action (log/warn/kill/reroute).
@@ -202,6 +202,8 @@ def apply_stall_action(
         if isinstance(exc, StallDetected):
             raise
         logger.warning("Vetch stall handling failed (fail-open): %s", exc)
+        if ctx is not None:
+            ctx.stall_check_degraded = True
         return (False, None)
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 import sys
 from typing import Any
 
-from vetch._instrumentation import hook_method
+from vetch._instrumentation import hook_method, invoke_with_stall, invoke_with_stall_async
 from vetch._streams import AsyncStreamMixin, BaseStreamWrapper, fail_open_metering
 from vetch.context import get_active_context, mark_call_start
 from vetch.schema import ImageUsage, TextUsage, Usage
@@ -160,10 +160,16 @@ def _capture_error(model: str, exc: Exception) -> None:
 
 def _metered_call(client: Any, original: Any) -> Any:
     def call(*args: Any, **kwargs: Any) -> Any:
+        from vetch.exceptions import VetchInterrupt
+
         model = _model_of(args, kwargs)
+
+        def invoke() -> Any:
+            return original(client, *args, **kwargs)
+
         if kwargs.get("stream"):
             mark_call_start()
-            response = original(client, *args, **kwargs)
+            response = invoke_with_stall(invoke, kwargs)
             return _StreamWrapper(response, model, kwargs)
         with auto_context_for_instrumented_call("ollama", model=model):
             from vetch.capabilities import stage_request_tools
@@ -171,7 +177,9 @@ def _metered_call(client: Any, original: Any) -> Any:
             stage_request_tools("ollama", kwargs)
             mark_call_start()
             try:
-                response = original(client, *args, **kwargs)
+                response = invoke_with_stall(invoke, kwargs)
+            except VetchInterrupt:
+                raise
             except Exception as exc:
                 _capture_error(model, exc)
                 raise
@@ -183,12 +191,17 @@ def _metered_call(client: Any, original: Any) -> Any:
 
 def _metered_async_call(client: Any, original: Any) -> Any:
     async def call(*args: Any, **kwargs: Any) -> Any:
+        from vetch.exceptions import VetchInterrupt
         from vetch.wrapper import async_auto_context_for_instrumented_call
 
         model = _model_of(args, kwargs)
+
+        async def invoke() -> Any:
+            return await original(client, *args, **kwargs)
+
         if kwargs.get("stream"):
             mark_call_start()
-            response = await original(client, *args, **kwargs)
+            response = await invoke_with_stall_async(invoke, kwargs)
             return _AsyncStreamWrapper(response, model, kwargs)
         async with async_auto_context_for_instrumented_call("ollama", model=model):
             from vetch.capabilities import stage_request_tools
@@ -196,7 +209,9 @@ def _metered_async_call(client: Any, original: Any) -> Any:
             stage_request_tools("ollama", kwargs)
             mark_call_start()
             try:
-                response = await original(client, *args, **kwargs)
+                response = await invoke_with_stall_async(invoke, kwargs)
+            except VetchInterrupt:
+                raise
             except Exception as exc:
                 _capture_error(model, exc)
                 raise

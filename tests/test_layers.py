@@ -44,11 +44,8 @@ KNOWN_VIOLATIONS: dict[tuple[str, str], int] = {
     ("src/vetch/session.py", "vetch.advisory"): 2,
     # A capability rollup reads session stats.
     ("src/vetch/capabilities.py", "vetch.stats"): 1,
-    # The stall check, copied into each provider wrapper (0.14 step 1 removes these).
-    ("src/vetch/providers/anthropic.py", "vetch._stall"): 1,
-    ("src/vetch/providers/vertexai.py", "vetch._stall"): 1,
-    ("src/vetch/providers/genai.py", "vetch._stall"): 1,
-    ("src/vetch/providers/openai.py", "vetch._stall"): 1,
+    # The one stall check. Providers reach it through this hook.
+    ("src/vetch/_instrumentation.py", "vetch._stall"): 1,
 }
 
 # Top-level distributions. import vetch must not load any of these.
