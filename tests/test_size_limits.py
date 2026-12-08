@@ -1,9 +1,11 @@
 """Modules and functions stay within a size the next reader can hold.
 
 A module over 800 lines, or a function over 100, is listed here with its
-current length. The test fails when one of those grows, when a new module or
-function crosses the limit, and when a listed one falls to the limit or under
-and is still listed. The lists can only shrink.
+current length. The recorded number is a ratchet: the test fails when one
+grows, and when one shrinks it asks for the number to be lowered, so a
+function cannot creep back up. It also fails when a new module or function
+crosses the limit, and when a listed one falls to the limit or under and is
+still listed. The lists can only shrink.
 """
 
 from __future__ import annotations
@@ -151,6 +153,10 @@ def test_modules_stay_within_800_lines() -> None:
             problems.append(f"{path} has {lines} lines and is not allowlisted")
         elif allowed is not None and lines > allowed:
             problems.append(f"{path} grew from {allowed} to {lines} lines")
+        elif allowed is not None and MODULE_LIMIT < lines < allowed:
+            problems.append(
+                f"{path} shrank from {allowed} to {lines} lines; lower the allowlist to {lines}"
+            )
     for path, _allowed in sorted(MODULE_LINES.items()):
         lines = actual.get(path, 0)
         if lines <= MODULE_LIMIT:
@@ -170,6 +176,10 @@ def test_functions_stay_within_100_lines() -> None:
             problems.append(f"{where} has {lines} lines and is not allowlisted")
         elif allowed is not None and lines > allowed:
             problems.append(f"{where} grew from {allowed} to {lines} lines")
+        elif allowed is not None and FUNCTION_LIMIT < lines < allowed:
+            problems.append(
+                f"{where} shrank from {allowed} to {lines} lines; lower the allowlist to {lines}"
+            )
     for (path, qualname), _allowed in sorted(FUNCTION_LINES.items()):
         lines = actual.get((path, qualname), 0)
         if lines <= FUNCTION_LIMIT:

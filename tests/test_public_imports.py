@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 
-# The one private import the docs and examples use today.
+# The one private import the readme, quickstarts, docs, and examples use today.
 KNOWN_PRIVATE_IMPORTS: frozenset[tuple[str, str]] = frozenset(
     {
         ("examples/runaway_inference_circuit_breaker.py", "vetch._stall"),
@@ -195,11 +195,9 @@ def test_documented_import_paths_import() -> None:
     assert not failures, "\n".join(failures)
 
 
-def test_docs_and_examples_do_not_import_private_modules() -> None:
+def test_documented_files_do_not_import_private_modules() -> None:
     found: set[tuple[str, str]] = set()
     for use in _documented_imports():
-        if not (use.path.startswith("docs/") or use.path.startswith("examples/")):
-            continue
         for module in _private_modules(use):
             found.add((use.path, module))
     extra = sorted(found - KNOWN_PRIVATE_IMPORTS)
