@@ -32,6 +32,7 @@ from vetch._instrumentation import (
     original_of,
     report_not_hooked,
 )
+from vetch._security import describe_error
 from vetch._streams import (
     AsyncStreamMixin,
     BaseStreamWrapper,
@@ -451,7 +452,7 @@ def patch_vertexai_model(model: Any) -> bool:
         return True
 
     except Exception as e:
-        logger.warning(f"Failed to patch Vertex AI model: {e}")
+        logger.warning(f"Failed to patch Vertex AI model: {describe_error(e)}")
         return False
 
 
@@ -493,7 +494,7 @@ def unpatch_vertexai_model(model: Any) -> bool:
         return True
 
     except Exception as e:
-        logger.warning(f"Failed to unpatch Vertex AI model: {e}")
+        logger.warning(f"Failed to unpatch Vertex AI model: {describe_error(e)}")
         return False
 
 
@@ -582,5 +583,5 @@ def uninstrument_vertexai_module() -> bool:
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to uninstrument Vertex AI module: {e}")
+        logger.debug(f"Failed to uninstrument Vertex AI module: {describe_error(e)}")
         return False

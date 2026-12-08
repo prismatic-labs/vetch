@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from vetch import __version__
+from vetch._security import describe_error
 from vetch._streams import drain_abandoned_streams
 from vetch.context import CapturedCall, TrackingContext, get_active_context
 from vetch.emitter import emit_event
@@ -626,7 +627,7 @@ class VetchContext:
             if not self._manual:
                 self._setup_patches()
         except Exception as e:
-            logger.warning(f"Vetch setup failed, tracking disabled: {e}")
+            logger.warning(f"Vetch setup failed, tracking disabled: {describe_error(e)}")
             self._tracking_disabled = True
 
     def _teardown(self, exc_type: type[BaseException] | None) -> None:
@@ -646,7 +647,7 @@ class VetchContext:
                 drain_abandoned_streams()
                 self._tracking_ctx.finish_streams()
         except Exception as e:
-            logger.debug(f"Vetch could not record unfinished streams: {e}")
+            logger.debug(f"Vetch could not record unfinished streams: {describe_error(e)}")
 
         captured = self._tracking_ctx.captured_call if self._tracking_ctx is not None else None
         if captured is not None and not self._manual:
@@ -672,7 +673,7 @@ class VetchContext:
             # This prevents leaking API keys, passwords, or file paths in URLs
             tb_string = traceback.format_exc()
             sanitized_tb = sanitize_traceback(tb_string, remove_local_vars=True)
-            sanitized_msg = sanitize_for_url(str(e), max_length=200)
+            sanitized_msg = sanitize_for_url(describe_error(e), max_length=200)
 
             params = {
                 "title": f"Alpha Error: {type(e).__name__}",
@@ -687,7 +688,7 @@ class VetchContext:
                 f"{urllib.parse.urlencode(params)}"
             )
             logger.warning(
-                f"Vetch event emission failed: {e}\n"
+                f"Vetch event emission failed: {describe_error(e)}\n"
                 f"Please help us improve the Alpha by reporting this: {issue_url}"
             )
         finally:
@@ -709,7 +710,7 @@ class VetchContext:
                 captured=captured,
             )
         except Exception as e:
-            logger.warning(f"Vetch event emission failed: {e}")
+            logger.warning(f"Vetch event emission failed: {describe_error(e)}")
 
     def _setup_patches(self) -> None:
         """Make sure the SDKs' methods report to Vetch.
@@ -1177,7 +1178,7 @@ class VetchContext:
             try:
                 emit_event(self._event)
             except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
-                logger.warning("Vetch could not emit an event (%s); it is still recorded", e)
+                logger.warning("Vetch could not emit an event (%s)", describe_error(e))
 
         # Local Storage (The Black Box Recorder)
         try:

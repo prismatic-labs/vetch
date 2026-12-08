@@ -62,6 +62,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from vetch._security import describe_error
+
 if TYPE_CHECKING:
     from vetch.calibrate import CalibrationResult
 
@@ -112,7 +114,7 @@ def _load_json_resource(name: str) -> dict[str, Any]:
         data_path = resources.files("vetch.data").joinpath(name)
         return json.loads(data_path.read_text(encoding="utf-8"))  # type: ignore[no-any-return]
     except Exception as e:  # noqa: BLE001 — fail-open to empty / defaults
-        logger.debug("Could not load vetch.data/%s: %s", name, e)
+        logger.debug("Could not load vetch.data/%s: %s", name, describe_error(e))
         return {}
 
 
@@ -1084,7 +1086,7 @@ def write_record(record: dict[str, Any]) -> Path:
             _chown_to_invoking_user(archived)
             _chown_to_invoking_user(archive_dir)
         except OSError as e:
-            logger.warning("Could not archive previous calibration %s: %s", path, e)
+            logger.warning("Could not archive previous calibration %s: %s", path, describe_error(e))
 
     tmp = path.with_suffix(f".json.tmp.{os.getpid()}")
     payload = json.dumps(record, indent=2)
@@ -1348,7 +1350,10 @@ def _runtime_record_valid(record: Mapping[str, Any]) -> bool:
 
         report = validate_calibration_record(record, identifiability=full)
     except Exception as exc:  # noqa: BLE001 -- never make inference traceback
-        logger.warning("Skipping calibration record that could not be validated: %s", exc)
+        logger.warning(
+            "Skipping calibration record that could not be validated: %s",
+            describe_error(exc),
+        )
         return False
     if not report.get("ok"):
         problems: list[str] = []

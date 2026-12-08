@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
 
 from vetch import __version__
+from vetch._security import describe_error
 from vetch._streams import drain_abandoned_streams
 from vetch.emitter import emit_event
 from vetch.schema import SCHEMA_VERSION, is_carbon_unknown, is_unpriced
@@ -366,7 +367,7 @@ class Session:
                             break
                 except Exception as exc:
                     # Fail-open: if detection itself errors, log and move on.
-                    logger.debug("STALL-001 detection failed: %s", exc)
+                    logger.debug("STALL-001 detection failed: %s", describe_error(exc))
 
             # Safety: stop accumulating after max_calls to prevent OOM
             if self._max_calls > 0 and self._call_count > self._max_calls:
@@ -692,7 +693,7 @@ class Session:
             # Cast to satisfy type checker - emit_event handles both event types
             emit_event(cast("InferenceEvent", event))
         except Exception as e:
-            logger.debug(f"Failed to emit session event: {e}")
+            logger.debug(f"Failed to emit session event: {describe_error(e)}")
 
     def to_dict(self) -> dict[str, Any]:
         """Convert session to dictionary for inspection.

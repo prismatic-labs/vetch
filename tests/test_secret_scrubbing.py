@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from vetch._security import (
+    describe_error,
     get_safe_exception_context,
     sanitize_exception_message,
     sanitize_for_url,
@@ -53,6 +54,26 @@ _REDACTED = (
         "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
     ),
     ("url-credentials", "s3cret", "fetch https://alice:s3cret@example.com/v1"),
+    (
+        "github-ghp",
+        "ghp_vetchcanary7f3aTOKENVALUE",
+        "rejected ghp_vetchcanary7f3aTOKENVALUE",
+    ),
+    (
+        "github-pat",
+        "github_pat_11vetchcanary7f3a_vetchcanary7f3aEXTRA",
+        "rejected github_pat_11vetchcanary7f3a_vetchcanary7f3aEXTRA",
+    ),
+    (
+        "slack-token",
+        "xoxb-1000000000000-1000000000000-vetchcanary7f3aSLACK",
+        "rejected xoxb-1000000000000-1000000000000-vetchcanary7f3aSLACK",
+    ),
+    (
+        "pem-private-key",
+        "MIIEvetchcanary7f3a",
+        "-----BEGIN PRIVATE KEY----- MIIEvetchcanary7f3a -----END PRIVATE KEY-----",
+    ),
 )
 
 _SURVIVES = (
@@ -74,6 +95,35 @@ def test_secret_text_is_removed(label: str, secret: str, text: str) -> None:
     ctx = get_safe_exception_context(RuntimeError(text))
     assert ctx["type"] == "RuntimeError"
     assert secret not in ctx["message"]
+
+
+def test_lowercase_hex_digests_are_not_eaten() -> None:
+    """A digest stays whole. A 40-character mixed secret beside it does not."""
+    sha1 = "ab" * 20
+    sha256 = "cd" * 32
+    secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    for scrub in (sanitize_exception_message, sanitize_traceback):
+        assert scrub(sha1) == sha1
+        assert scrub(f"digest {sha256}") == f"digest {sha256}"
+        cleaned = scrub(f"digest {sha1} key {secret}")
+        assert sha1 in cleaned
+        assert secret not in cleaned
+        assert "[REDACTED_SECRET]" in cleaned
+
+
+def test_host_call_error_is_the_class_name() -> None:
+    """A provider or framework error contributes its class, not its text."""
+
+    class APIError(Exception):
+        pass
+
+    APIError.__module__ = "openai"
+    message = "prompt-vetchcanary7f3a sk-abc123def456xyz"
+    assert describe_error(RuntimeError(message), host=True) == "RuntimeError"
+    assert describe_error(APIError("prompt text")) == "APIError"
+    own = describe_error(ValueError("bad key sk-abc123def456xyz"))
+    assert "sk-abc123def456xyz" not in own
+    assert "bad key" in own
 
 
 @pytest.mark.parametrize("identifier", _SURVIVES)

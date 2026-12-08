@@ -34,6 +34,7 @@ from vetch._instrumentation import (
     original_of,
     report_not_hooked,
 )
+from vetch._security import describe_error
 from vetch._streams import (
     AsyncStreamMixin,
     BaseStreamWrapper,
@@ -149,7 +150,10 @@ def _observe_result(result: Any, kwargs: dict[str, Any], observe: Any, is_stream
 
         if isinstance(e, VetchInterrupt):
             raise
-        logger.warning("vetch: could not meter the call (%s); continuing without tracking", e)
+        logger.warning(
+            "vetch: could not meter the call (%s); continuing without tracking",
+            describe_error(e),
+        )
         return result
 
 
@@ -1268,7 +1272,7 @@ def patch_openai_client(client: Any) -> bool:
         return True
 
     except Exception as e:
-        logger.warning(f"Failed to patch OpenAI client: {e}")
+        logger.warning(f"Failed to patch OpenAI client: {describe_error(e)}")
         return False
 
 
@@ -1354,7 +1358,7 @@ def unpatch_openai_client(client: Any) -> bool:
         return True
 
     except Exception as e:
-        logger.warning(f"Failed to unpatch OpenAI client: {e}")
+        logger.warning(f"Failed to unpatch OpenAI client: {describe_error(e)}")
         return False
 
 
@@ -1471,5 +1475,5 @@ def uninstrument_openai_module() -> bool:
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to uninstrument OpenAI module: {e}")
+        logger.debug(f"Failed to uninstrument OpenAI module: {describe_error(e)}")
         return False

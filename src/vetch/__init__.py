@@ -29,6 +29,8 @@ import sys
 import threading
 from typing import TYPE_CHECKING
 
+from vetch._security import describe_error
+
 # P0: Emergency kill switch - check immediately on import
 # Support both VETCH_DISABLED (legacy) and VETCH_ENABLED (new)
 # Priority: VETCH_DISABLED > VETCH_ENABLED > default (enabled)
@@ -373,7 +375,7 @@ def instrument(
         except Exception as e:
             import logging
 
-            logging.getLogger("vetch").debug(f"Failed to instrument OpenAI: {e}")
+            logging.getLogger("vetch").debug(f"Failed to instrument OpenAI: {describe_error(e)}")
 
         # Try to instrument Anthropic
         try:
@@ -386,7 +388,7 @@ def instrument(
         except Exception as e:
             import logging
 
-            logging.getLogger("vetch").debug(f"Failed to instrument Anthropic: {e}")
+            logging.getLogger("vetch").debug(f"Failed to instrument Anthropic: {describe_error(e)}")
 
         # Try to instrument Azure OpenAI
         try:
@@ -399,7 +401,7 @@ def instrument(
         except Exception as e:
             import logging
 
-            logging.getLogger("vetch").debug(f"Failed to instrument Azure OpenAI: {e}")
+            logging.getLogger("vetch").debug(f"Azure OpenAI instrument failed: {describe_error(e)}")
 
         # Try to instrument Vertex AI
         try:
@@ -412,7 +414,7 @@ def instrument(
         except Exception as e:
             import logging
 
-            logging.getLogger("vetch").debug(f"Failed to instrument Vertex AI: {e}")
+            logging.getLogger("vetch").debug(f"Failed to instrument Vertex AI: {describe_error(e)}")
 
         # Try to instrument Google GenAI
         try:
@@ -425,7 +427,7 @@ def instrument(
         except Exception as e:
             import logging
 
-            logging.getLogger("vetch").debug(f"Failed to instrument Google GenAI: {e}")
+            logging.getLogger("vetch").debug(f"Google GenAI instrument failed: {describe_error(e)}")
 
         # Try to instrument Ollama (native Python SDK)
         try:
@@ -438,7 +440,7 @@ def instrument(
         except Exception as e:
             import logging
 
-            logging.getLogger("vetch").debug(f"Failed to instrument Ollama: {e}")
+            logging.getLogger("vetch").debug(f"Failed to instrument Ollama: {describe_error(e)}")
 
         _instrumented = _instrumented or instrumented_any
         return _instrumented
@@ -493,7 +495,7 @@ def uninstrument() -> bool:
     except Exception as e:
         import logging
 
-        logging.getLogger("vetch").debug(f"Failed to uninstrument OpenAI: {e}")
+        logging.getLogger("vetch").debug(f"Failed to uninstrument OpenAI: {describe_error(e)}")
         uninstrumented_all = False
 
     # Try to uninstrument Anthropic
@@ -507,7 +509,7 @@ def uninstrument() -> bool:
     except Exception as e:
         import logging
 
-        logging.getLogger("vetch").debug(f"Failed to uninstrument Anthropic: {e}")
+        logging.getLogger("vetch").debug(f"Failed to uninstrument Anthropic: {describe_error(e)}")
         uninstrumented_all = False
 
     # Try to uninstrument Azure OpenAI
@@ -521,7 +523,7 @@ def uninstrument() -> bool:
     except Exception as e:
         import logging
 
-        logging.getLogger("vetch").debug(f"Failed to uninstrument Azure OpenAI: {e}")
+        logging.getLogger("vetch").debug(f"Azure OpenAI uninstrument failed: {describe_error(e)}")
         uninstrumented_all = False
 
     # Try to uninstrument Vertex AI
@@ -535,7 +537,7 @@ def uninstrument() -> bool:
     except Exception as e:
         import logging
 
-        logging.getLogger("vetch").debug(f"Failed to uninstrument Vertex AI: {e}")
+        logging.getLogger("vetch").debug(f"Failed to uninstrument Vertex AI: {describe_error(e)}")
         uninstrumented_all = False
 
     # Try to uninstrument Google GenAI
@@ -549,7 +551,7 @@ def uninstrument() -> bool:
     except Exception as e:
         import logging
 
-        logging.getLogger("vetch").debug(f"Failed to uninstrument Google GenAI: {e}")
+        logging.getLogger("vetch").debug(f"Google GenAI uninstrument failed: {describe_error(e)}")
         uninstrumented_all = False
 
     try:
@@ -561,7 +563,7 @@ def uninstrument() -> bool:
     except Exception as e:
         import logging
 
-        logging.getLogger("vetch").debug(f"Failed to uninstrument Ollama: {e}")
+        logging.getLogger("vetch").debug(f"Failed to uninstrument Ollama: {describe_error(e)}")
         uninstrumented_all = False
 
     from vetch._instrumentation import deactivate

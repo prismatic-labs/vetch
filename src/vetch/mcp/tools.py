@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 
 import vetch.calculation as _calc
+from vetch._security import describe_error
 from vetch.advisory import generate_advisories
 from vetch.calculation import (
     calculate_carbon,
@@ -34,7 +35,7 @@ def _safe(fn: F) -> F:
         try:
             return fn(*args, **kwargs)
         except Exception as exc:
-            return {"error": str(exc), "tool": fn.__name__}
+            return {"error": describe_error(exc), "tool": fn.__name__}
     return wrapper  # type: ignore[return-value]
 
 

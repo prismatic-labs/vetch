@@ -18,6 +18,8 @@ import time
 import weakref
 from typing import TYPE_CHECKING
 
+from vetch._security import describe_error
+
 if TYPE_CHECKING:
     from vetch.schema import InferenceEvent
 
@@ -136,7 +138,7 @@ def _configure_logging() -> None:
             _add_handler(handler, JsonFormatter())
         except Exception as e:
             # Fallback to stderr if file fails
-            sys.stderr.write(f"Vetch WARNING: Failed to open {target_path}: {e}. Using stderr.\n")
+            sys.stderr.write(f"Vetch: cannot open {target_path}: {describe_error(e)}. stderr.\n")
             handler = logging.StreamHandler(sys.stderr)
             _add_handler(handler, JsonFormatter())
 
@@ -219,7 +221,7 @@ class HttpHandler(logging.Handler):
                 if now - self._last_error_log >= self._error_log_interval:
                     self._last_error_log = now
                     sys.stderr.write(
-                        f"Vetch WARNING: Failed to POST event to {url}: {e}. "
+                        f"Vetch WARNING: Failed to POST event to {url}: {describe_error(e)}. "
                         "Events may be dropped. Check VETCH_ENDPOINT and network access.\n"
                     )
             finally:

@@ -19,6 +19,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from vetch._security import describe_error
+
 if TYPE_CHECKING:
     from vetch.context import TrackingContext
 
@@ -201,7 +203,7 @@ def apply_stall_action(
 
         if isinstance(exc, StallDetected):
             raise
-        logger.warning("Vetch stall handling failed (fail-open): %s", exc)
+        logger.warning("Vetch stall handling failed (fail-open): %s", describe_error(exc))
         if ctx is not None:
             ctx.stall_check_degraded = True
         return (False, None)

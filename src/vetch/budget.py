@@ -25,6 +25,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from vetch._security import describe_error
+
 # Window durations in seconds
 _WINDOW_SECONDS = {
     "request": 0,  # Reset every request
@@ -368,7 +370,7 @@ def check_budgets(
         try:
             callback(alert)
         except Exception as e:
-            logger.debug(f"Budget alert callback failed: {e}")
+            logger.debug(f"Budget alert callback failed: {describe_error(e)}")
 
     return any_exceeded, alerts
 

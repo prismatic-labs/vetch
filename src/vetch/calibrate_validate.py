@@ -16,6 +16,8 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from vetch._security import describe_error
+
 if TYPE_CHECKING:
     # TypeGuard landed in 3.10 and the floor is 3.9. `from __future__ import
     # annotations` makes every annotation a string, so the name is only ever
@@ -506,7 +508,7 @@ def verify_attestation_hashes(record: Mapping[str, Any]) -> dict[str, Any]:
             ),
         )
     except Exception as exc:  # pragma: no cover - defensive
-        return {"checked": False, "reason": f"could not recompute: {exc}"}
+        return {"checked": False, "reason": f"could not recompute: {describe_error(exc)}"}
 
     mismatched = [key for key, value in stored.items() if probe.get(key) != value]
     return {"checked": True, "match": not mismatched, "mismatched": mismatched}
@@ -713,9 +715,9 @@ def format_report(report: Mapping[str, Any]) -> str:
     lines.append(f"schema_version: {report.get('schema_version')}")
     lines.append(f"ok: {report.get('ok')}")
     for err in report.get("schema_errors") or []:
-        lines.append(f"schema error: {err}")
+        lines.append(f"schema error: {describe_error(err)}")
     for err in report.get("invariant_errors") or []:
-        lines.append(f"invariant error: {err}")
+        lines.append(f"invariant error: {describe_error(err)}")
     ident = report.get("identifiability")
     if ident:
         lines.append(f"published_rung: {ident.get('published_rung')}")

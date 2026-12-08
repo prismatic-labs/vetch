@@ -12,6 +12,8 @@ import json
 import logging
 from pathlib import Path
 
+from vetch._security import describe_error
+
 logger = logging.getLogger(__name__)
 
 # Registry paths
@@ -40,7 +42,7 @@ def audit_registry() -> bool:
         with open(_ALIASES_PATH) as f:
             aliases = json.load(f)
     except Exception as e:
-        print(f"FAILED: Could not load registry files: {e}")
+        print(f"FAILED: Could not load registry files: {describe_error(e)}")
         return False
 
     # 1. Alias Integrity

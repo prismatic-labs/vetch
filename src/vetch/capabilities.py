@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from vetch._security import describe_error
 from vetch._streams import fail_open_metering
 from vetch.schema import CapabilityRef
 
@@ -246,8 +247,8 @@ def extract_openai_tools_offered(
         payload_key = hashlib.sha256(_serialize_tools_for_hash(tools).encode()).hexdigest()[:16]
         _offered_memo_put(payload_key, result)
         return result
-    except Exception:
-        logger.debug("extract_openai_tools_offered failed", exc_info=True)
+    except Exception as exc:
+        logger.debug("extract_openai_tools_offered failed: %s", describe_error(exc))
         return None, None
 
 
@@ -275,8 +276,8 @@ def extract_openai_tools_invoked(
         # tool_call_count is raw invocations (parallel calls count individually);
         # refs are de-duped names for set-difference math.
         return refs, len(names)
-    except Exception:
-        logger.debug("extract_openai_tools_invoked failed", exc_info=True)
+    except Exception as exc:
+        logger.debug("extract_openai_tools_invoked failed: %s", describe_error(exc))
         return None, None
 
 
@@ -316,8 +317,8 @@ def extract_anthropic_tools_offered(
         result = (refs if refs else [], token_sizes if token_sizes else {})
         _offered_memo_put(memo_key, result)
         return result
-    except Exception:
-        logger.debug("extract_anthropic_tools_offered failed", exc_info=True)
+    except Exception as exc:
+        logger.debug("extract_anthropic_tools_offered failed: %s", describe_error(exc))
         return None, None
 
 
@@ -339,8 +340,8 @@ def extract_anthropic_tools_invoked(
         # tool_call_count is raw invocations (parallel calls count individually);
         # refs are de-duped names for set-difference math.
         return refs, len(names)
-    except Exception:
-        logger.debug("extract_anthropic_tools_invoked failed", exc_info=True)
+    except Exception as exc:
+        logger.debug("extract_anthropic_tools_invoked failed: %s", describe_error(exc))
         return None, None
 
 
@@ -376,8 +377,8 @@ def extract_genai_tools_offered(
                     )
         refs = normalize_function_tools(names) if names else []
         return (refs if refs else [], token_sizes if token_sizes else {})
-    except Exception:
-        logger.debug("extract_genai_tools_offered failed", exc_info=True)
+    except Exception as exc:
+        logger.debug("extract_genai_tools_offered failed: %s", describe_error(exc))
         return None, None
 
 
@@ -407,8 +408,8 @@ def extract_genai_tools_invoked(
         # tool_call_count is raw invocations (parallel calls count individually);
         # refs are de-duped names for set-difference math.
         return refs, len(names)
-    except Exception:
-        logger.debug("extract_genai_tools_invoked failed", exc_info=True)
+    except Exception as exc:
+        logger.debug("extract_genai_tools_invoked failed: %s", describe_error(exc))
         return None, None
 
 
@@ -476,8 +477,8 @@ def extract_langchain_tools_invoked(
             return [], 0
         refs = normalize_function_tools(names)
         return refs, len(names)
-    except Exception:
-        logger.debug("extract_langchain_tools_invoked failed", exc_info=True)
+    except Exception as exc:
+        logger.debug("extract_langchain_tools_invoked failed: %s", describe_error(exc))
         return None, None
 
 
@@ -633,8 +634,8 @@ def load_model_capability_map() -> dict[str, str]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         return {k: str(v) for k, v in data.items() if not str(k).startswith("_")}
-    except Exception:
-        logger.warning("Failed to load %s", path, exc_info=True)
+    except Exception as exc:
+        logger.warning("Failed to load %s: %s", path, describe_error(exc))
         return {}
 
 

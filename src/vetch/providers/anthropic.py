@@ -30,6 +30,7 @@ from vetch._instrumentation import (
     original_of,
     report_not_hooked,
 )
+from vetch._security import describe_error
 from vetch._streams import (
     AsyncStreamMixin,
     BaseStreamWrapper,
@@ -86,7 +87,10 @@ def _meter_result(result: Any, kwargs: dict[str, Any], stream_cls: Any) -> Any:
     try:
         return observe(result)
     except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
-        logger.warning("vetch: could not meter the call (%s); continuing without tracking", e)
+        logger.warning(
+            "vetch: could not meter the call (%s); continuing without tracking",
+            describe_error(e),
+        )
         return result
 
 
@@ -736,7 +740,7 @@ def patch_anthropic_client(client: Any) -> bool:
         return True
 
     except Exception as e:
-        logger.warning(f"Failed to patch Anthropic client: {e}")
+        logger.warning(f"Failed to patch Anthropic client: {describe_error(e)}")
         return False
 
 
@@ -766,7 +770,7 @@ def unpatch_anthropic_client(client: Any) -> bool:
         return True
 
     except Exception as e:
-        logger.warning(f"Failed to unpatch Anthropic client: {e}")
+        logger.warning(f"Failed to unpatch Anthropic client: {describe_error(e)}")
         return False
 
 
@@ -857,5 +861,5 @@ def uninstrument_anthropic_module() -> bool:
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to uninstrument Anthropic module: {e}")
+        logger.debug(f"Failed to uninstrument Anthropic module: {describe_error(e)}")
         return False

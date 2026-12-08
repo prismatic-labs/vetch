@@ -24,6 +24,8 @@ import types
 from collections.abc import Callable
 from typing import Any
 
+from vetch._security import describe_error
+
 logger = logging.getLogger(__name__)
 
 # Header the OpenAI and Anthropic SDKs set on calls made through
@@ -52,7 +54,7 @@ def fail_open_metering(func: Any) -> Any:
             logger.warning(
                 "vetch: metering hook %s failed (%s); continuing without tracking",
                 getattr(func, "__name__", "?"),
-                e,
+                describe_error(e),
             )
             return None
 
@@ -179,7 +181,7 @@ def meter_raw_response(
 
         result.parse = parse
     except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
-        logger.debug("vetch: could not meter raw response (%s)", e)
+        logger.debug("vetch: could not meter raw response (%s)", describe_error(e))
 
 
 # ---------------------------------------------------------------------------
@@ -337,7 +339,7 @@ class BaseStreamWrapper:
                 logger.warning(
                     "vetch: could not meter a stream chunk (%s); the stream continues "
                     "and its event may be incomplete",
-                    e,
+                    describe_error(e),
                 )
 
     def _fail(self, error: BaseException) -> None:
@@ -360,7 +362,8 @@ class BaseStreamWrapper:
             self._capture_to_context()
         except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
             logger.warning(
-                "vetch: could not record a stream (%s); continuing without tracking", e
+                "vetch: could not record a stream (%s); continuing without tracking",
+                describe_error(e),
             )
         finally:
             self._captured = True

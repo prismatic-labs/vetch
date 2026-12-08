@@ -30,7 +30,22 @@ _SECRET_PATTERNS = [
 
     # AWS keys
     (re.compile(r'\b(AKIA[0-9A-Z]{16})', re.IGNORECASE), '[REDACTED_AWS_KEY]'),
-    (re.compile(r'\b([a-zA-Z0-9+/]{40})', re.IGNORECASE), '[REDACTED_SECRET]'),
+
+    # GitHub tokens, Slack tokens, and PEM private keys. These run before the
+    # generic 40-character pattern so a longer token is not clipped first.
+    (re.compile(r'\bghp_[A-Za-z0-9]{16,}\b'), '[REDACTED_TOKEN]'),
+    (re.compile(r'\bgithub_pat_[A-Za-z0-9_]{16,}\b'), '[REDACTED_TOKEN]'),
+    (re.compile(r'\bxox[a-z]-[A-Za-z0-9-]{10,}'), '[REDACTED_TOKEN]'),
+    (
+        re.compile(
+            r'-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----'
+        ),
+        '[REDACTED_PRIVATE_KEY]',
+    ),
+
+    # A 40-character secret. Both edges are word boundaries, so a longer digest
+    # is left whole. A string that is only lowercase hex is a digest, not a key.
+    (re.compile(r'\b(?![a-f0-9]{40}\b)[A-Za-z0-9+/]{40}\b'), '[REDACTED_SECRET]'),
 
     # Passwords
     (
@@ -198,6 +213,41 @@ def sanitize_for_url(text: str, max_length: int = 1000) -> str:
     return sanitized
 
 
+# Exception types raised by a provider SDK or an agent framework. A builtin
+# such as RuntimeError is not on this list: the caller says so with host=True
+# when that builtin came from the host's own call.
+_HOST_EXCEPTION_ROOTS = frozenset(
+    {
+        "openai",
+        "anthropic",
+        "google",
+        "ollama",
+        "langchain",
+        "langchain_core",
+        "langsmith",
+        "llama_index",
+        "azure",
+    }
+)
+
+
+def _raised_by_host(exc: BaseException) -> bool:
+    module = getattr(type(exc), "__module__", "") or ""
+    return module.split(".", 1)[0] in _HOST_EXCEPTION_ROOTS
+
+
+def describe_error(exc: BaseException | str, *, host: bool = False, max_length: int = 500) -> str:
+    """Text that may be logged, warned, printed, or returned.
+
+    An error from the host's own call is its class name, the same way an event
+    records ``error_type``. Vetch's own message is kept, with secrets removed.
+    A plain string is Vetch's own text and is only scrubbed.
+    """
+    if isinstance(exc, BaseException) and (host or _raised_by_host(exc)):
+        return type(exc).__name__
+    return sanitize_exception_message(str(exc), max_length=max_length)
+
+
 def get_safe_exception_context(e: Exception, max_message_length: int = 200) -> dict[str, Any]:
     """Get a safe context dictionary from an exception for telemetry.
 
@@ -210,6 +260,6 @@ def get_safe_exception_context(e: Exception, max_message_length: int = 200) -> d
     """
     return {
         "type": type(e).__name__,
-        "message": sanitize_exception_message(str(e), max_length=max_message_length),
+        "message": describe_error(e, max_length=max_message_length),
         "module": type(e).__module__,
     }

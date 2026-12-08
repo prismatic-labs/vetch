@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from vetch import __version__
+from vetch._security import describe_error
 
 
 def positive_int(value: str) -> int:
@@ -320,7 +321,7 @@ def check(args: argparse.Namespace) -> None:
         grid = get_carbon_intensity("us-east-1", force_refresh=True)
         print(f"  OK: {grid.intensity_gco2e_kwh:.0f} gCO2e/kWh (signal: {grid.signal_quality})")
     except Exception as e:
-        print(f"  FAILED: {e}")
+        print(f"  FAILED: {describe_error(e)}")
 
     # 2. Cache
     cache = get_file_cache()
@@ -441,7 +442,7 @@ def clean(args: argparse.Namespace) -> None:
         shutil.rmtree(DEFAULT_CACHE_DIR)
         print(f"Successfully cleaned {DEFAULT_CACHE_DIR}")
     except Exception as e:
-        print(f"Failed to clean cache: {e}")
+        print(f"Failed to clean cache: {describe_error(e)}")
 
 
 def _no_stored_calls() -> str:
@@ -628,7 +629,7 @@ def calibrate_status(args: argparse.Namespace) -> None:
                 print(f"Memory: {info['memory_total_mb']} MB")
                 print(f"Driver: {info['driver_version']}")
         except Exception as e:
-            print(f"GPU error: {e}")
+            print(f"GPU error: {describe_error(e)}")
     else:
         print(f"GPU: Not available ({get_gpu_error()})")
 
@@ -709,7 +710,7 @@ def calibrate_apple_silicon_cmd(args: argparse.Namespace) -> None:
     except SystemExit:
         raise
     except Exception as e:
-        print(f"Calibration failed: {e}", file=sys.stderr)
+        print(f"Calibration failed: {describe_error(e)}", file=sys.stderr)
         sys.exit(1)
 
     if args.format == "json":
@@ -850,7 +851,7 @@ def calibrate_cuda_cmd(args: argparse.Namespace) -> None:
     except SystemExit:
         raise
     except Exception as e:
-        print(f"Calibration failed: {e}", file=sys.stderr)
+        print(f"Calibration failed: {describe_error(e)}", file=sys.stderr)
         sys.exit(1)
 
     if args.format == "json":
@@ -888,13 +889,13 @@ def validate_calibration_cmd(args: argparse.Namespace) -> None:
             args.file, identifiability=not args.schema_only,
         )
     except RuntimeError as e:
-        print(str(e), file=sys.stderr)
+        print(describe_error(e), file=sys.stderr)
         sys.exit(2)
     except FileNotFoundError:
         print(f"ERROR: file not found: {args.file}", file=sys.stderr)
         sys.exit(2)
     except json.JSONDecodeError as e:
-        print(f"ERROR: invalid JSON: {e}", file=sys.stderr)
+        print(f"ERROR: invalid JSON: {describe_error(e)}", file=sys.stderr)
         sys.exit(2)
 
     if args.format == "json":
@@ -1236,7 +1237,7 @@ def status(args: argparse.Namespace) -> None:
             grid = get_carbon_intensity("us-east-1")
             print(f"  Status:          connected ({grid.signal_quality})")
         except Exception as e:
-            print(f"  Status:          error ({e})")
+            print(f"  Status:          error ({describe_error(e)})")
     else:
         print("  API key:         not set")
         print("  Status:          using fallback data")

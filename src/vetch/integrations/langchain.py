@@ -24,6 +24,7 @@ from collections import deque
 from typing import TYPE_CHECKING, Any, Protocol
 
 from vetch._instrumentation import CallCounter, counter_for_run
+from vetch._security import describe_error
 from vetch.integrations._langchain_base import (
     BaseCallbackHandlerFallback,
     resolve_callback_handler_base,
@@ -138,8 +139,8 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                 self._pending_tools_by_run[key] = offered
             if schema_tokens is not None:
                 self._pending_schema_tokens_by_run[key] = schema_tokens
-        except Exception:
-            logger.debug("LangChain tools_offered stash failed", exc_info=True)
+        except Exception as exc:
+            logger.debug("LangChain tools_offered stash failed: %s", describe_error(exc))
 
     def _pop_pending_tools(
         self, **kwargs: Any
@@ -373,7 +374,7 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                 self.events.append(dict(ctx.event))
 
         except Exception as e:
-            logger.debug(f"Vetch tracking failed for LangChain call: {e}")
+            logger.debug("Vetch tracking failed for LangChain call: %s", describe_error(e))
 
     def on_llm_error(
         self,
@@ -386,10 +387,10 @@ class VetchCallbackHandler(_CallbackHandlerBase):
         try:
             self._pop_pending_tools(**kwargs)
             self._finish_run(**kwargs)
-        except Exception:
-            logger.debug("LangChain pending-tools cleanup failed", exc_info=True)
-        # Log error but don't block
-        logger.debug(f"LLM error in LangChain: {error}")
+        except Exception as exc:
+            logger.debug("LangChain pending-tools cleanup failed: %s", describe_error(exc))
+        # The framework's error is the host's call. Keep its class, not its text.
+        logger.debug("LLM error in LangChain: %s", describe_error(error, host=True))
 
     def on_llm_new_token(
         self,

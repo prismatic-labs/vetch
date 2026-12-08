@@ -28,6 +28,7 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
+from vetch._security import describe_error
 from vetch.calibrate import CalibrationResult, GPUMonitor
 from vetch.calibrate_metal import (
     CALIBRATION_IMAGE_SET_SYNTHETIC,
@@ -131,7 +132,7 @@ def _check_openai_server(base_url: str) -> str:
             data = _json.loads(resp.read())
     except (URLError, OSError, ValueError) as e:
         raise RuntimeError(
-            f"OpenAI-compatible server not reachable at {base_url} ({e}). "
+            f"OpenAI-compatible server not reachable at {base_url} ({describe_error(e)}). "
             "Start vLLM, e.g.: python -m vllm.entrypoints.openai.api_server "
             "--model Qwen/Qwen2.5-32B-Instruct --dtype bfloat16."
         ) from e
@@ -246,7 +247,7 @@ def _openai_compat_generate(
         with _req.urlopen(req, timeout=300) as resp:
             data = _json.loads(resp.read())
     except URLError as e:
-        raise RuntimeError(f"OpenAI-compatible request failed: {e}") from e
+        raise RuntimeError(f"OpenAI-compatible request failed: {describe_error(e)}") from e
 
     usage = data.get("usage") or {}
     return int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
@@ -300,7 +301,7 @@ class _CudaEnergyMeter:
             except Exception as e:
                 raise RuntimeError(
                     "GPU exposes neither the NVML energy counter nor readable "
-                    f"power ({e}); cannot measure energy on this device."
+                    f"power ({describe_error(e)}); cannot measure energy on this device."
                 ) from e
             self._thread = threading.Thread(target=self._sample_loop, daemon=True)
             self._thread.start()
@@ -887,7 +888,7 @@ def calibrate_cuda(
                 except RuntimeError as e:
                     # Covers Ollama failures AND per-run energy faults (counter
                     # returned None / went backwards): skip this run, keep going.
-                    print(f"  Run {i+1}/{total_runs} FAILED: {e}", file=sys.stderr)
+                    print(f"  Run {i+1}/{total_runs} FAILED: {describe_error(e)}", file=sys.stderr)
                     grid_failures += 1
                     continue
 
@@ -1635,13 +1636,13 @@ def calibrate_cuda_batched(
                     try:
                         _probe_image_tokens(generate, base_url, model, image_b64)
                     except Exception as e:
-                        print(f"  Images:       skipped ({e})")
+                        print(f"  Images:       skipped ({describe_error(e)})")
                         image_b64 = None
                         visual_tokens = None
                 else:
                     print("  Images:       skipped (empty image pool)")
             except Exception as e:
-                print(f"  Images:       unavailable ({e})")
+                print(f"  Images:       unavailable ({describe_error(e)})")
                 image_b64 = None
 
         levels: list[dict[str, Any]] = []

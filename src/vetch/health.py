@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from vetch._security import describe_error
+
 
 def get_health_status() -> dict[str, Any]:
     """Get health status of Vetch components for monitoring.
@@ -80,7 +82,7 @@ def get_health_status() -> dict[str, Any]:
         components["circuit_breaker"] = {
             "status": "unknown",
             "healthy": True,  # Assume healthy if can't check
-            "message": f"Could not check: {e}",
+            "message": f"Could not check: {describe_error(e)}",
         }
 
     # Check OTLP queue
@@ -119,7 +121,7 @@ def get_health_status() -> dict[str, Any]:
         components["otlp_queue"] = {
             "status": "unknown",
             "healthy": True,
-            "message": f"Could not check: {e}",
+            "message": f"Could not check: {describe_error(e)}",
         }
 
     # Check tracking errors
@@ -153,7 +155,7 @@ def get_health_status() -> dict[str, Any]:
         components["tracking"] = {
             "status": "unknown",
             "healthy": True,
-            "message": f"Could not check: {e}",
+            "message": f"Could not check: {describe_error(e)}",
         }
 
     # Overall health status

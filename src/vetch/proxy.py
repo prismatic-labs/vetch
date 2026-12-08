@@ -14,6 +14,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from vetch._security import describe_error
 from vetch.compat import detect_existing_patches
 
 if TYPE_CHECKING:
@@ -106,7 +107,7 @@ def create_wrapper(
                 if extra_kwargs:
                     kwargs.update(extra_kwargs)
             except Exception as e:
-                logger.warning(f"Vetch before_call failed: {e}")
+                logger.warning(f"Vetch before_call failed: {describe_error(e)}")
 
         try:
             result = original(*args, **kwargs)
@@ -116,7 +117,7 @@ def create_wrapper(
                 try:
                     after_call(result, *args, **kwargs)
                 except Exception as e:
-                    logger.warning(f"Vetch after_call failed: {e}")
+                    logger.warning(f"Vetch after_call failed: {describe_error(e)}")
 
             return result
         except Exception as e:
@@ -125,7 +126,7 @@ def create_wrapper(
                 try:
                     on_error(e)
                 except Exception as hook_error:
-                    logger.warning(f"Vetch on_error failed: {hook_error}")
+                    logger.warning("Vetch on_error failed: %s", describe_error(hook_error))
             raise
 
     # Mark as patched by Vetch
@@ -197,7 +198,7 @@ def create_stream_wrapper(
                     try:
                         on_chunk(chunk)
                     except Exception as e:
-                        logger.warning(f"Vetch on_chunk failed: {e}")
+                        logger.warning(f"Vetch on_chunk failed: {describe_error(e)}")
                 yield chunk
 
             # Stream completed successfully
@@ -205,14 +206,14 @@ def create_stream_wrapper(
                 try:
                     on_complete(final_chunk)
                 except Exception as e:
-                    logger.warning(f"Vetch on_complete failed: {e}")
+                    logger.warning(f"Vetch on_complete failed: {describe_error(e)}")
 
         except Exception as e:
             if on_error is not None:
                 try:
                     on_error(e)
                 except Exception as hook_error:
-                    logger.warning(f"Vetch on_error failed: {hook_error}")
+                    logger.warning("Vetch on_error failed: %s", describe_error(hook_error))
             raise
 
     wrapper.vetch_patched = True  # type: ignore[attr-defined]

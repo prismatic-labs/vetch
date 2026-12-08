@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib import request as urllib_request
 from urllib.error import URLError
 
+from vetch._security import describe_error
 from vetch.calibrate_v2 import (
     IDLE_DRIFT_FLAG_PCT,
     IDLE_DRIFT_WARN_PCT,
@@ -787,7 +788,7 @@ def _check_ollama(base_url: str) -> str:
     except (URLError, OSError, ValueError) as e:
         raise RuntimeError(
             f"Ollama server not reachable at {base_url}. "
-            f"Start Ollama and ensure it is listening on that address. ({e})"
+            f"Start Ollama and ensure it is listening on that address. ({describe_error(e)})"
         ) from e
 
     # Also try CLI version as a secondary check (non-fatal if CLI absent)
@@ -848,7 +849,7 @@ def _ollama_generate(
         with urllib_request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read())
     except URLError as e:
-        raise RuntimeError(f"Ollama request failed: {e}") from e
+        raise RuntimeError(f"Ollama request failed: {describe_error(e)}") from e
 
     prompt_tokens = data.get("prompt_eval_count") or 0
     output_tokens = data.get("eval_count") or 0
@@ -1107,7 +1108,7 @@ def _ollama_context_length(base_url: str, model: str) -> int | None:
             data = json.loads(resp.read())
     except (URLError, OSError, ValueError) as e:
         # Fail open: an unknown limit means "use our ceiling", never "abort".
-        print(f"  Could not read model context length ({e}); using ceiling.",
+        print(f"  Could not read model context length ({describe_error(e)}); using ceiling.",
               file=sys.stderr)
         return None
     info = data.get("model_info")
@@ -1197,7 +1198,7 @@ def probe_prefill(
             base_url, model, prompt, max_tokens=8, num_ctx=num_ctx,
         )
     except RuntimeError as e:
-        print(f"  Prefill rate probe failed ({e}); using the bundled prior.",
+        print(f"  Prefill rate probe failed ({describe_error(e)}); using the bundled prior.",
               file=sys.stderr)
         return PrefillProbe(None, None)
     elapsed_ms = (time.monotonic() * 1000) - start
@@ -1620,7 +1621,7 @@ def calibrate_apple_silicon(
                 except RuntimeError as e:
                     print(
                         f"  Run {i+1}/{total_runs} request {request_index + 1}/"
-                        f"{spec.requests} FAILED: {e}",
+                        f"{spec.requests} FAILED: {describe_error(e)}",
                         file=sys.stderr,
                     )
                     failed = True

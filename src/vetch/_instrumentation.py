@@ -30,6 +30,7 @@ from contextvars import ContextVar
 from importlib.machinery import ModuleSpec
 from typing import Any
 
+from vetch._security import describe_error
 from vetch._stall import apply_stall_action, looks_like_param_mismatch
 from vetch.proxy import is_vetch_patched
 
@@ -400,7 +401,7 @@ def _call_after_import(fullname: str, spec: ModuleSpec) -> None:
     try:
         loader.exec_module = exec_module
     except Exception as e:  # noqa: BLE001 - the import itself must go ahead
-        logger.debug("vetch: cannot watch the import of %s (%s)", fullname, e)
+        logger.debug("vetch: cannot watch the import of %s (%s)", fullname, describe_error(e))
 
 
 def _sdk_imported(name: str, module: Any) -> None:
@@ -414,7 +415,11 @@ def _sdk_imported(name: str, module: Any) -> None:
             for provider in _CLIENT_MODULES.get(name, ()):
                 getattr(_provider(provider), f"instrument_{provider}_module")()
     except Exception as e:  # noqa: BLE001 - fail-open is mandatory here
-        logger.warning("vetch: could not hook %s (%s); its calls will not be recorded", name, e)
+        logger.warning(
+            "vetch: could not hook %s (%s); its calls will not be recorded",
+            name,
+            describe_error(e),
+        )
 
 
 def report_not_hooked(sdk_module: str, error: Exception) -> None:
@@ -426,7 +431,7 @@ def report_not_hooked(sdk_module: str, error: Exception) -> None:
         "vetch: could not hook %s (%s: %s); its calls will not be recorded",
         sdk_module,
         type(error).__name__,
-        error,
+        describe_error(error),
     )
 
 

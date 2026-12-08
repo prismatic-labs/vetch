@@ -21,21 +21,21 @@ FUNCTION_LIMIT = 100
 
 # Physical lines, from the measurement on the day the list was written.
 MODULE_LINES: dict[str, int] = {
-    "src/vetch/__init__.py": 969,
+    "src/vetch/__init__.py": 971,
     "src/vetch/advisory.py": 1069,
     "src/vetch/audit_report.py": 1224,
-    "src/vetch/calculation.py": 2739,
-    "src/vetch/calibrate_cuda.py": 1822,
-    "src/vetch/calibrate_metal.py": 1982,
+    "src/vetch/calculation.py": 2749,
+    "src/vetch/calibrate_cuda.py": 1823,
+    "src/vetch/calibrate_metal.py": 1983,
     "src/vetch/calibrate_v2.py": 1567,
-    "src/vetch/calibration_store.py": 1610,
-    "src/vetch/capabilities.py": 904,
-    "src/vetch/cli.py": 1823,
-    "src/vetch/providers/anthropic.py": 861,
-    "src/vetch/providers/openai.py": 1475,
+    "src/vetch/calibration_store.py": 1615,
+    "src/vetch/capabilities.py": 905,
+    "src/vetch/cli.py": 1824,
+    "src/vetch/providers/anthropic.py": 865,
+    "src/vetch/providers/openai.py": 1479,
     "src/vetch/stats.py": 929,
-    "src/vetch/storage.py": 1529,
-    "src/vetch/wrapper.py": 1545,
+    "src/vetch/storage.py": 1532,
+    "src/vetch/wrapper.py": 1546,
 }
 
 # Lines from the def through the last line of the function, nested defs included.

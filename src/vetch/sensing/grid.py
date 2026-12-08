@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from vetch._security import describe_error
 from vetch.sensing.cache import CachedIntensity, FileCache, get_file_cache
 from vetch.sensing.memory_cache import MemoryCache, get_grid_cache
 
@@ -309,11 +310,11 @@ def _fetch_from_api(
             )
             if attempt < MAX_RETRIES and not timed_out:
                 delay = RETRY_DELAY_BASE_SECONDS * (2**attempt) * (0.5 + random.random())
-                logger.debug(f"Request failed ({e}), retrying in {delay:.2f}s")
+                logger.debug(f"Request failed ({describe_error(e)}), retrying in {delay:.2f}s")
                 time.sleep(delay)
                 continue
 
-            logger.warning(f"Failed to fetch intensity for {region}: {e}")
+            logger.warning(f"Failed to fetch intensity for {region}: {describe_error(e)}")
             return None
 
     return None
@@ -383,7 +384,7 @@ def _fetch_and_store(
                 ),
             )
     except Exception as exc:  # fail-open: a broken lookup must not reach the host
-        logger.debug("Grid lookup for %s failed: %s", region, exc)
+        logger.debug("Grid lookup for %s failed: %s", region, describe_error(exc))
         result = None
     finally:
         _release_fetch(region, succeeded=result is not None)
@@ -405,7 +406,7 @@ def _refresh_in_background(
         ).start()
     except Exception as exc:
         _release_fetch(region, succeeded=False)
-        logger.debug("Could not start a grid lookup for %s: %s", region, exc)
+        logger.debug("Could not start a grid lookup for %s: %s", region, describe_error(exc))
 
 
 def get_carbon_intensity(

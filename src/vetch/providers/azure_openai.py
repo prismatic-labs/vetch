@@ -26,6 +26,7 @@ import re
 import threading
 from typing import Any
 
+from vetch._security import describe_error
 from vetch.providers.openai import patch_openai_client
 
 logger = logging.getLogger(__name__)
@@ -182,7 +183,7 @@ def instrument_azure_openai_module() -> bool:
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to instrument Azure OpenAI module: {e}")
+        logger.debug(f"Failed to instrument Azure OpenAI module: {describe_error(e)}")
         return False
 
 
@@ -226,5 +227,5 @@ def uninstrument_azure_openai_module() -> bool:
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to uninstrument Azure OpenAI module: {e}")
+        logger.debug(f"Failed to uninstrument Azure OpenAI module: {describe_error(e)}")
         return False

@@ -26,6 +26,8 @@ import queue
 import threading
 from typing import TYPE_CHECKING, Any
 
+from vetch._security import describe_error
+
 if TYPE_CHECKING:
     from vetch.schema import InferenceEvent
 
@@ -156,7 +158,7 @@ def attach_to_otel_span(event: InferenceEvent) -> bool:
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to attach to OTel span: {e}")
+        logger.debug(f"Failed to attach to OTel span: {describe_error(e)}")
         return False
 
 
@@ -227,7 +229,7 @@ def configure_otlp_export(
         logger.warning(
             f"OpenTelemetry SDK not installed. Install with: "
             f"pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-grpc. "
-            f"Error: {e}"
+            f"Error: {describe_error(e)}"
         )
         return False
 
@@ -313,7 +315,7 @@ def configure_otlp_export(
         return True
 
     except Exception as e:
-        logger.warning(f"Failed to configure OTLP export: {e}")
+        logger.warning(f"Failed to configure OTLP export: {describe_error(e)}")
         return False
 
 
@@ -453,7 +455,7 @@ def _export_event_sync(event: InferenceEvent) -> bool:
         return True
 
     except Exception as e:
-        logger.debug(f"Failed to export event via OTLP: {e}")
+        logger.debug(f"Failed to export event via OTLP: {describe_error(e)}")
         return False
 
 
@@ -470,10 +472,10 @@ def _log_error_rate_limited(error: Exception) -> None:
             if _error_count_since_log > 1:
                 logger.warning(
                     f"OTLP export error ({_error_count_since_log} errors in last "
-                    f"{_ERROR_LOG_INTERVAL}s): {error}"
+                    f"{_ERROR_LOG_INTERVAL}s): {describe_error(error)}"
                 )
             else:
-                logger.warning(f"OTLP export error: {error}")
+                logger.warning(f"OTLP export error: {describe_error(error)}")
             _last_error_log_time = now
             _error_count_since_log = 0
 
@@ -686,7 +688,7 @@ def export_advisory_otlp(
         return True
 
     except Exception as exc:
-        logger.debug("Failed to export advisory via OTLP: %s", exc)
+        logger.debug("Failed to export advisory via OTLP: %s", describe_error(exc))
         return False
 
 

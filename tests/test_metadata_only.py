@@ -155,12 +155,6 @@ _GENAI_CONFIG = {
 }
 
 
-# Log records are checked for prompt, response, tool, and chunk text. The error
-# marker is checked in the recorded sinks: the event, the store, the spans,
-# warnings, MCP results, and the audit and report.
-_LOG_MARKERS = tuple(item for item in _MARKERS if item[0] != "error")
-
-
 def _labels(text: str, markers: tuple[tuple[str, str], ...] = _MARKERS) -> list[str]:
     return [name for name, marker in markers if marker in text]
 
@@ -1091,7 +1085,7 @@ def test_prompt_text_stays_out_of_recorded_metadata(
         problems = [
             f"{sink} contains {', '.join(found)}"
             for sink, blob in sinks.items()
-            if (found := _labels(blob, _LOG_MARKERS if sink == "log records" else _MARKERS))
+            if (found := _labels(blob))
         ]
         assert not problems, "; ".join(problems)
         assert len(seen) >= 20

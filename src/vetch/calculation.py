@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, TypedDict, cast
 
+from vetch._security import describe_error
+
 logger = logging.getLogger(__name__)
 
 METHODOLOGY_VERSION = "1.5"
@@ -110,13 +112,13 @@ def _load_json_with_override(default_path: Path, override_name: str) -> dict[str
             logger.info(f"Loading local registry override: {local_override}")
             return cast("dict[str, Any]", json.loads(local_override.read_text()))
         except Exception as e:
-            logger.warning(f"Failed to load override {local_override}: {e}")
+            logger.warning(f"Failed to load override {local_override}: {describe_error(e)}")
 
     # Fallback to default
     try:
         return cast("dict[str, Any]", json.loads(default_path.read_text()))
     except Exception as e:
-        logger.error(f"Failed to load registry {default_path}: {e}")
+        logger.error(f"Failed to load registry {default_path}: {describe_error(e)}")
         return {}
 
 
@@ -196,7 +198,7 @@ def _merge_remote_energy(bundled: dict[str, dict[str, Any]]) -> dict[str, dict[s
         if fetcher is not None:
             return cast("dict[str, dict[str, Any]]", fetcher.get_energy(bundled))
     except Exception as e:
-        logger.debug(f"Failed to merge remote energy registry: {e}")
+        logger.debug(f"Failed to merge remote energy registry: {describe_error(e)}")
     return bundled
 
 
@@ -214,7 +216,7 @@ def _merge_remote_pricing(bundled: dict[str, dict[str, float]]) -> dict[str, dic
         if fetcher is not None:
             return cast("dict[str, dict[str, float]]", fetcher.get_pricing(bundled))
     except Exception as e:
-        logger.debug(f"Failed to merge remote pricing registry: {e}")
+        logger.debug(f"Failed to merge remote pricing registry: {describe_error(e)}")
     return bundled
 
 
@@ -379,7 +381,12 @@ def _get_local_calibration(
                 cal = lookup_community_calibration(provider, model)
             _calibration_cache[key] = cal
         except (ImportError, OSError, ValueError) as e:
-            logger.debug("Failed to load local calibration for %s/%s: %s", provider, model, e)
+            logger.debug(
+                "Failed to load local calibration for %s/%s: %s",
+                provider,
+                model,
+                describe_error(e),
+            )
             _calibration_cache[key] = None
     return _calibration_cache[key]
 
@@ -877,7 +884,10 @@ def estimate_tokens(text: str | None, model: str | None = None) -> int:
         try:
             return count_encoded_tokens(encoding, text)
         except Exception as e:
-            logger.debug(f"tiktoken encoding failed: {e}, falling back to heuristic")
+            logger.debug(
+                "tiktoken encoding failed: %s; using a heuristic",
+                describe_error(e),
+            )
 
     # Fallback: character-ratio heuristic
     # ~4 chars/token for English, but adjust for other content types
@@ -1499,12 +1509,12 @@ def _load_wue_registry() -> dict[str, WueRecord]:
                 }
             except (KeyError, OverflowError, TypeError, ValueError) as exc:
                 warnings.append(f"WUE registry entry '{key}' is malformed and was ignored.")
-                logger.debug("Skipping malformed WUE entry %r: %s", key, exc)
+                logger.debug("Skipping malformed WUE entry %r: %s", key, describe_error(exc))
         _WUE_REGISTRY = registry
         _WUE_REGISTRY_WARNINGS = tuple(warnings)
         return _WUE_REGISTRY
     except Exception as e:
-        logger.debug("Failed to load WUE registry: %s", e)
+        logger.debug("Failed to load WUE registry: %s", describe_error(e))
         _WUE_REGISTRY = {}
         _WUE_REGISTRY_WARNINGS = (
             "WUE registry unavailable; water attribution disabled for this event.",

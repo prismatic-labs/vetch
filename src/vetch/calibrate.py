@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from vetch._security import describe_error
+
 logger = logging.getLogger(__name__)
 
 # Track if warning has been issued
@@ -94,7 +96,7 @@ def get_gpu_error() -> str:
     except ImportError:
         return "pynvml not installed (pip install nvidia-ml-py)"
     except Exception as e:
-        return str(e)
+        return describe_error(e)
 
 
 class GPUMonitor:

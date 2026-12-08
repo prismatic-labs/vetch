@@ -25,6 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
+from vetch._security import describe_error
 from vetch.schema import InferenceEvent
 
 logger = logging.getLogger(__name__)
@@ -259,7 +260,7 @@ def _close_connection() -> None:
         try:
             _connection_pool.close()
         except sqlite3.Error as exc:
-            logger.debug("Failed to close Vetch storage connection: %s", exc)
+            logger.debug("Failed to close Vetch storage connection: %s", describe_error(exc))
         _connection_pool = None
 
 
@@ -270,7 +271,7 @@ def _close_connection_locked() -> None:
         try:
             _connection_pool.close()
         except sqlite3.Error as exc:
-            logger.debug("Failed to close Vetch storage connection: %s", exc)
+            logger.debug("Failed to close Vetch storage connection: %s", describe_error(exc))
         _connection_pool = None
 
 
@@ -492,7 +493,7 @@ def _migrate_db() -> None:
         conn.commit()
         conn.close()
     except Exception as exc:
-        logger.debug("Vetch DB migration skipped: %s", exc)
+        logger.debug("Vetch DB migration skipped: %s", describe_error(exc))
 
 
 def store_event(event: InferenceEvent) -> None:
@@ -508,7 +509,7 @@ def store_event(event: InferenceEvent) -> None:
     except queue.Full:
         _record_loss("queue_full", 1, day)
     except Exception as exc:
-        _record_loss("enqueue_error", 1, day, error=f"{type(exc).__name__}: {exc}")
+        _record_loss("enqueue_error", 1, day, error=f"{type(exc).__name__}: {describe_error(exc)}")
 
 
 def store_intervention(
@@ -550,7 +551,7 @@ def store_intervention(
             )
             conn.commit()
     except Exception as exc:
-        logger.debug("Failed to store intervention: %s", exc)
+        logger.debug("Failed to store intervention: %s", describe_error(exc))
 
 
 def flush_storage(timeout: float | None = 5.0) -> StorageFlushResult:
@@ -721,14 +722,16 @@ def _record_batch_failure(batch: list[_StoredEvent], exc: Exception) -> None:
     for stored in batch:
         by_day[stored.day] = by_day.get(stored.day, 0) + 1
     for day, count in by_day.items():
-        _record_loss("write_error", count, day, error=f"{type(exc).__name__}: {exc}")
+        _record_loss(
+            "write_error", count, day, error=f"{type(exc).__name__}: {describe_error(exc)}"
+        )
 
 
 def _rollback_quietly(conn: sqlite3.Connection) -> None:
     try:
         conn.rollback()
     except sqlite3.Error as exc:
-        logger.debug("Vetch storage rollback failed: %s", exc)
+        logger.debug("Vetch storage rollback failed: %s", describe_error(exc))
 
 
 def _write_pending_losses() -> None:
@@ -747,7 +750,7 @@ def _write_pending_losses() -> None:
                 raise
         _mark_losses_recorded(losses)
     except Exception as exc:
-        logger.debug("Vetch could not record its lost-event counts: %s", exc)
+        logger.debug("Vetch could not record its lost-event counts: %s", describe_error(exc))
 
 
 def _prepare_stored_event(event: InferenceEvent) -> _StoredEvent:

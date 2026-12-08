@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from vetch._security import describe_error
+
 logger = logging.getLogger(__name__)
 
 # Default cache path
@@ -205,7 +207,7 @@ class FileCache:
             logger.debug(f"Cache lock timeout reading {region}")
             return None
         except (json.JSONDecodeError, KeyError, OSError) as e:
-            logger.debug(f"Cache read error for {region}: {e}")
+            logger.debug(f"Cache read error for {region}: {describe_error(e)}")
             return None
 
     def set(self, region: str, intensity: CachedIntensity) -> bool:
@@ -256,7 +258,7 @@ class FileCache:
             logger.debug(f"Cache lock timeout writing {region}")
             return False
         except OSError as e:
-            logger.debug(f"Cache write error for {region}: {e}")
+            logger.debug(f"Cache write error for {region}: {describe_error(e)}")
             return False
 
     def get_age(self, region: str) -> float | None:
@@ -285,7 +287,7 @@ class FileCache:
                     self._path.unlink()
                 return True
         except (TimeoutError, OSError) as e:
-            logger.debug(f"Cache clear error: {e}")
+            logger.debug(f"Cache clear error: {describe_error(e)}")
             return False
 
     def list_regions(self) -> list[str]:

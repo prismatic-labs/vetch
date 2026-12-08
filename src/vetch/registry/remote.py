@@ -29,6 +29,8 @@ from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from vetch._security import describe_error
+
 logger = logging.getLogger(__name__)
 
 # Default remote registry URL (GitHub raw)
@@ -110,7 +112,7 @@ def validate_registry_url(url: str) -> tuple[bool, str | None]:
         return True, None
 
     except Exception as e:
-        return False, f"Invalid URL: {e}"
+        return False, f"Invalid URL: {describe_error(e)}"
 
 
 class RemoteRegistryFetcher:
@@ -141,7 +143,9 @@ class RemoteRegistryFetcher:
         # Validate base URL for SSRF
         valid, error = validate_registry_url(self._base_url)
         if not valid:
-            logger.error(f"Invalid registry URL: {error}. Remote registry disabled.")
+            logger.error(
+                "Invalid registry URL: %s. Remote registry disabled.", describe_error(error)
+            )
             self._base_url = ""  # Disable remote fetching
 
         self._refresh_hours = refresh_hours or float(
@@ -266,7 +270,7 @@ class RemoteRegistryFetcher:
                 )
 
         except Exception as e:
-            logger.debug(f"Failed to load circuit breaker state: {e}")
+            logger.debug(f"Failed to load circuit breaker state: {describe_error(e)}")
 
     def _save_circuit_state(self) -> None:
         """Persist circuit breaker state to disk.
@@ -288,7 +292,7 @@ class RemoteRegistryFetcher:
                 json.dump(state, f)
 
         except Exception as e:
-            logger.debug(f"Failed to save circuit breaker state: {e}")
+            logger.debug(f"Failed to save circuit breaker state: {describe_error(e)}")
 
     def _verify_checksum(self, filename: str, data: bytes) -> bool:
         """Verify SHA256 checksum of fetched data.
@@ -348,7 +352,10 @@ class RemoteRegistryFetcher:
             else:
                 logger.warning("checksums.json is not a valid dict, skipping verification")
         except Exception as e:
-            logger.warning(f"Failed to load checksums.json: {e}. Signature verification disabled.")
+            logger.warning(
+                "Failed to load checksums.json: %s. Signature verification disabled.",
+                describe_error(e),
+            )
 
     def _fetch_json(self, filename: str) -> dict[str, Any] | None:
         """Fetch a JSON file from remote with ETag caching, circuit breaker, and verification.
@@ -371,7 +378,9 @@ class RemoteRegistryFetcher:
         is_valid, err = validate_registry_url(url)
         if not is_valid:
             logger.warning(
-                f"Registry URL failed re-validation: {err}. Skipping fetch of {filename}"
+                "Registry URL failed re-validation: %s. Skipping fetch of %s",
+                describe_error(err),
+                filename,
             )
             self._record_failure()
             return None
@@ -411,11 +420,11 @@ class RemoteRegistryFetcher:
                 logger.debug(f"Registry {filename} not modified (304)")
                 self._record_success()  # 304 is a successful response
                 return None
-            logger.debug(f"Failed to fetch remote registry {filename}: {e}")
+            logger.debug(f"Failed to fetch remote registry {filename}: {describe_error(e)}")
             self._record_failure()
             return None
         except Exception as e:
-            logger.debug(f"Failed to fetch remote registry {filename}: {e}")
+            logger.debug(f"Failed to fetch remote registry {filename}: {describe_error(e)}")
             self._record_failure()
             return None
 
@@ -609,7 +618,7 @@ class RemoteRegistryFetcher:
         try:
             self.fetch_and_cache()
         except Exception as e:
-            logger.debug(f"Background registry refresh failed: {e}")
+            logger.debug(f"Background registry refresh failed: {describe_error(e)}")
 
         # Schedule next refresh
         self.start_background_refresh()
@@ -641,7 +650,7 @@ def load_offline_registry(
         if path.exists():
             return json.loads(path.read_text())  # type: ignore[no-any-return]
     except Exception as e:
-        logger.warning(f"Failed to load offline registry {path}: {e}")
+        logger.warning(f"Failed to load offline registry {path}: {describe_error(e)}")
     return None
 
 

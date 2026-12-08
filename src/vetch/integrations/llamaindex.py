@@ -22,6 +22,7 @@ from collections import deque
 from typing import TYPE_CHECKING, Any, cast
 
 from vetch._instrumentation import CallCounter, counter_for_run
+from vetch._security import describe_error
 from vetch.schema import is_carbon_unknown, is_unpriced
 
 if TYPE_CHECKING:
@@ -284,7 +285,7 @@ class VetchCallbackHandler(_CallbackHandlerBase):
                 self.events.append(dict(ctx.event))
 
         except Exception as e:
-            logger.debug(f"Vetch tracking failed for LlamaIndex call: {e}")
+            logger.debug(f"Vetch tracking failed for LlamaIndex call: {describe_error(e)}")
 
     def start_trace(self, trace_id: str | None = None) -> None:
         """Start a new trace (no-op for compatibility)."""
