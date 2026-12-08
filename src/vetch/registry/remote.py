@@ -144,7 +144,8 @@ class RemoteRegistryFetcher:
         valid, error = validate_registry_url(self._base_url)
         if not valid:
             logger.error(
-                "Invalid registry URL: %s. Remote registry disabled.", describe_error(error)
+                "Invalid registry URL: %s. Remote registry disabled.",
+                describe_error(error or ""),
             )
             self._base_url = ""  # Disable remote fetching
 
@@ -379,7 +380,7 @@ class RemoteRegistryFetcher:
         if not is_valid:
             logger.warning(
                 "Registry URL failed re-validation: %s. Skipping fetch of %s",
-                describe_error(err),
+                describe_error(err or ""),
                 filename,
             )
             self._record_failure()
