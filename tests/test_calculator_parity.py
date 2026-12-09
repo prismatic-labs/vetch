@@ -1,7 +1,16 @@
-"""Parity tests: docs/calculator/index.html JS vs vetch.calculation SDK."""
+"""Verify docs/calculator loads the compiled TypeScript calculator and live registries.
+
+Numeric parity between Python and TypeScript is covered by
+tests/shared/calculation_cases.json and the vitest suite
+(packages/vetch-ai-sdk/test/shared-calculation-cases.test.mjs).
+These tests verify that the static page wires up that same TypeScript module,
+ships the same registry JSON files, and carries a strict hashed CSP.
+"""
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 import shutil
@@ -10,164 +19,136 @@ from pathlib import Path
 
 import pytest
 
-from vetch.calculation import (
-    calculate_carbon,
-    calculate_cost,
-    calculate_energy,
-    calculate_water,
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PY_SRC = REPO_ROOT / "src" / "vetch"
+JS_SRC = REPO_ROOT / "packages" / "vetch-ai-sdk" / "src"
+JS_DIST = REPO_ROOT / "packages" / "vetch-ai-sdk" / "dist"
+CALC_DIR = REPO_ROOT / "docs" / "calculator"
+CALCULATOR_HTML = CALC_DIR / "index.html"
+CALC_LIB_DIR = CALC_DIR / "calc"
+
+REGISTRY_FILES = (
+    "registry/aliases.json",
+    "registry/energy.json",
+    "registry/pricing.json",
+    "registry/wue.json",
+    "sensing/global_averages.json",
+    "sensing/region_zones.json",
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-CALCULATOR_HTML = REPO_ROOT / "docs/calculator/index.html"
-GLOBAL_AVERAGES = REPO_ROOT / "src/vetch/sensing/global_averages.json"
+REMOVED_HANDWRITTEN_HELPERS = (
+    "function getEnergy(",
+    "function getCost(",
+    "function getPue(",
+    "function getWue(",
+    "function servedModel(",
+    "function modelLabel(",
+    "function tieredCost(",
+    "function priceToday(",
+    "const MODELS =",
+    "const CALC_CONSTANTS =",
+)
 
-REL_TOL = 1e-4
-ABS_TOL = 1e-6
-
-# Generated from SDK calls — do not hand-edit expected values.
-GOLDEN_CASES: list[tuple[str, int, int, str]] = [
-    ("gpt-4o", 500, 200, "global"),           # short input bucket
-    ("gpt-4o", 800, 500, "global"),           # short input (<1000) despite high output
-    ("gpt-4o", 1000, 500, "global"),          # medium input bucket
-    ("gpt-4o", 6000, 500, "global"),          # long input bucket
-    ("gpt-4", 6000, 500, "global"),           # long requested, medium fallback
-    ("claude-3.7-sonnet", 1000, 500, "global"),
-    ("gemini-2.5-pro", 1000, 500, "global"),  # shut down: both estimate gemini-3.8-flash
-    ("gemini-3.1-pro", 300000, 1000, "global"),  # tiered threshold pricing
-    ("llama-3.1-70b", 1000, 500, "global"),   # zero-cost open weight
-    ("mixtral-8x7b", 1000, 500, "global"),
-    ("deepseek-r1", 1000, 500, "global"),
-    ("gpt-4.1-mini", 100, 50, "global"),
-    ("gemini-3.1-pro", 1000, 500, "eu-west-2"),  # regional grid
-]
+_SOURCEMAP_RE = re.compile(r"\n?//# sourceMappingURL=[^\n]*\n?$")
+_STYLE_RE = re.compile(r"<style\b[^>]*>(.*?)</style>", re.DOTALL | re.IGNORECASE)
+_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.DOTALL | re.IGNORECASE)
+_CSP_META_RE = re.compile(
+    r'<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"\s*/?>',
+    re.IGNORECASE,
+)
 
 
-def _grid_intensity(region_key: str) -> float:
-    data = json.loads(GLOBAL_AVERAGES.read_text())
-    if region_key == "global":
-        return float(data["global"])
-    return float(data["regions"][region_key])
+def _sha256_csp(content: str) -> str:
+    digest = hashlib.sha256(content.encode("utf-8")).digest()
+    return f"'sha256-{base64.b64encode(digest).decode('ascii')}'"
 
 
-def _sdk_metrics(model: str, input_tokens: int, output_tokens: int, region_key: str) -> dict:
-    grid_gco2 = _grid_intensity(region_key)
-    energy_wh, *_ = calculate_energy(input_tokens, output_tokens, model)
-    carbon_g, pue, *_ = calculate_carbon(energy_wh, grid_gco2, model=model)
-    list_cost, *_, billing_tier = calculate_cost(input_tokens, output_tokens, model)
-    # A model with no list price has no cost, which the page shows as such.
-    cost_usd = None if billing_tier == "none" else list_cost
-    water_l = calculate_water(energy_wh, model=model)
-    return {
-        "energy_it_wh": energy_wh,
-        "pue": pue,
-        "carbon_g": carbon_g,
-        "cost_usd": cost_usd,
-        "water_ml": None if water_l is None else water_l * 1000.0,
-    }
+def test_calculator_html_imports_compiled_ts_module_without_handwritten_math() -> None:
+    html = CALCULATOR_HTML.read_text(encoding="utf-8")
+    assert 'from "./calc/calculation.js"' in html
+    for snippet in REMOVED_HANDWRITTEN_HELPERS:
+        assert snippet not in html, f"Hand-written calculator code still present: {snippet}"
 
 
-def _extract_calculator_script() -> str:
-    html = CALCULATOR_HTML.read_text()
-    scripts = re.findall(r"<script>(.*?)</script>", html, flags=re.DOTALL)
-    calc_scripts = [s for s in scripts if "const MODELS" in s and "calcMetrics" in s]
-    assert len(calc_scripts) == 1, "Expected exactly one calculator script block"
-    return calc_scripts[0].strip()
+@pytest.mark.parametrize("rel_path", REGISTRY_FILES)
+def test_calculator_registry_matches_python_and_ts(rel_path: str) -> None:
+    calc_bytes = (CALC_LIB_DIR / rel_path).read_bytes()
+    py_bytes = (PY_SRC / rel_path).read_bytes()
+    ts_bytes = (JS_SRC / rel_path).read_bytes()
+    assert calc_bytes == py_bytes, (
+        f"docs/calculator/calc/{rel_path} differs from src/vetch/{rel_path}"
+    )
+    assert json.loads(calc_bytes) == json.loads(ts_bytes), (
+        f"docs/calculator/calc/{rel_path} differs from packages/vetch-ai-sdk/src/{rel_path}"
+    )
 
 
-def _js_metrics(
-    model: str,
-    input_tokens: int,
-    output_tokens: int,
-    grid_gco2: float,
-    water_host: str = "auto",
-    water_region: str = "global",
-) -> dict:
+def test_calculator_js_matches_compiled_dist_when_present() -> None:
+    for name in ("calculation.js", "node-capability.js"):
+        calc_path = CALC_LIB_DIR / name
+        assert calc_path.is_file(), f"Missing {calc_path}"
+        dist_path = JS_DIST / name
+        if dist_path.is_file():
+            raw = dist_path.read_text(encoding="utf-8")
+            expected = _SOURCEMAP_RE.sub("", raw).rstrip("\n") + "\n"
+            assert calc_path.read_text(encoding="utf-8") == expected, (
+                f"docs/calculator/calc/{name} differs from packages/vetch-ai-sdk/dist/{name}; "
+                "run python scripts/build_calculator.py"
+            )
+
+
+def test_calculator_module_loads_and_computes_in_node() -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not installed")
 
-    script = _extract_calculator_script()
+    module_url = (CALC_LIB_DIR / "calculation.js").as_uri()
     runner = (
-        script
-        + "\nconst m = calcMetrics("
-        + json.dumps(model)
-        + ", "
-        + str(input_tokens)
-        + ", "
-        + str(output_tokens)
-        + ", "
-        + str(grid_gco2)
-        + ", "
-        + json.dumps(water_host)
-        + ", "
-        + json.dumps(water_region)
-        + ");\n"
-        + "console.log(JSON.stringify(m));\n"
+        f"import * as calc from {json.dumps(module_url)};\n"
+        "const models = calc.getRegistryModels();\n"
+        "const energy = calc.calculateEnergy(1000, 500, 'llama-3.1-70b');\n"
+        "const water = calc.calculateWater(energy.energyWh, 'llama-3.1-70b', 'aws', 'us-east-1');\n"
+        "console.log(JSON.stringify({ count: models.length, energyWh: energy.energyWh, water }));\n"
     )
     result = subprocess.run(
-        [node, "-e", runner],
+        [node, "--input-type=module", "-e", runner],
         capture_output=True,
         text=True,
         check=False,
         cwd=str(REPO_ROOT),
     )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"Node calculator failed:\nstdout={result.stdout}\nstderr={result.stderr}"
+    assert result.returncode == 0, f"Node import failed:\n{result.stderr}"
+    payload = json.loads(result.stdout.strip())
+    py_energy = json.loads((PY_SRC / "registry/energy.json").read_text(encoding="utf-8"))
+    assert payload["count"] == len(py_energy)
+    assert payload["energyWh"] > 0
+    assert payload["water"]["waterL"] > 0
+    assert payload["water"]["accounting"] == "withdrawal"
+
+
+def test_calculator_csp_is_strict_and_hashes_match() -> None:
+    html = CALCULATOR_HTML.read_text(encoding="utf-8")
+    csp_match = _CSP_META_RE.search(html)
+    assert csp_match is not None, "Missing Content-Security-Policy <meta> tag"
+    csp = csp_match.group(1)
+
+    assert "default-src 'none'" in csp
+    assert "'unsafe-inline'" not in csp
+    assert "'unsafe-eval'" not in csp
+    assert "http://" not in csp
+    assert "https://" not in csp
+    assert not re.search(r"\sstyle\s*=", html, re.IGNORECASE), "Inline style= attribute breaks CSP"
+
+    for style_match in _STYLE_RE.finditer(html):
+        expected_hash = _sha256_csp(style_match.group(1))
+        assert expected_hash in csp, f"Missing style CSP hash {expected_hash}"
+
+    scripts = list(_SCRIPT_RE.finditer(html))
+    assert len(scripts) == 1, f"Expected 1 inline module script, found {len(scripts)}"
+    for script_match in scripts:
+        attrs, body = script_match.group(1), script_match.group(2)
+        assert not re.search(r"\bsrc\s*=", attrs, re.IGNORECASE), (
+            f"External script tag not allowed: <script {attrs}>"
         )
-    return json.loads(result.stdout.strip())
-
-
-def _assert_close(actual: object, expected: object, label: str) -> None:
-    if expected is None:
-        assert actual is None, f"{label}: expected null, got {actual!r}"
-        return
-    if actual is None:
-        raise AssertionError(f"{label}: expected {expected!r}, got null")
-    actual_f = float(actual)  # type: ignore[arg-type]
-    expected_f = float(expected)  # type: ignore[arg-type]
-    if expected_f == 0.0:
-        assert actual_f == pytest.approx(expected_f, abs=ABS_TOL), label
-        return
-    assert actual_f == pytest.approx(expected_f, rel=REL_TOL, abs=ABS_TOL), label
-
-
-@pytest.mark.parametrize(
-    "model,input_tokens,output_tokens,region_key",
-    GOLDEN_CASES,
-    ids=[f"{m}-{i}in-{o}out-{r}" for m, i, o, r in GOLDEN_CASES],
-)
-def test_calculator_matches_sdk(
-    model: str,
-    input_tokens: int,
-    output_tokens: int,
-    region_key: str,
-) -> None:
-    grid_gco2 = _grid_intensity(region_key)
-    sdk = _sdk_metrics(model, input_tokens, output_tokens, region_key)
-    js = _js_metrics(model, input_tokens, output_tokens, grid_gco2)
-
-    for key in ("energy_it_wh", "pue", "carbon_g", "cost_usd", "water_ml"):
-        _assert_close(js[key], sdk[key], f"{model} {key}")
-
-
-def test_calculator_host_selector_reaches_aws_region() -> None:
-    energy_wh, *_ = calculate_energy(1000, 500, "llama-3.1-70b")
-    expected_l = calculate_water(
-        energy_wh,
-        model="llama-3.1-70b",
-        provider_hint="aws",
-        region="us-east-1",
-    )
-    js = _js_metrics(
-        "llama-3.1-70b",
-        1000,
-        500,
-        _grid_intensity("us-east-1"),
-        water_host="aws",
-        water_region="us-east-1",
-    )
-
-    assert expected_l is not None
-    assert js["water_ml"] == pytest.approx(expected_l * 1000)
-    assert js["water_accounting_kind"] == "withdrawal"
+        expected_hash = _sha256_csp(body)
+        assert expected_hash in csp, f"Missing script CSP hash {expected_hash}"

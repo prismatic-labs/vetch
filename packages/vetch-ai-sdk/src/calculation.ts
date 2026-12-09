@@ -180,7 +180,7 @@ const GLOBAL_AVERAGES = globalAveragesJson as {
   country_defaults?: Record<string, number>;
 };
 
-interface EnergyResult {
+export interface EnergyResult {
   energyWh: number;
   tier: number;
   uncertaintyPct: number;
@@ -189,14 +189,14 @@ interface EnergyResult {
   modelKnown: boolean;
 }
 
-interface CarbonResult {
+export interface CarbonResult {
   carbonG: number | null;
   pue: number;
   pueTier: number;
   pueSource: string;
 }
 
-interface WaterResult {
+export interface WaterResult {
   waterL: number | null;
   wueTier: number | null;
   wueBasis: string | null;
@@ -205,7 +205,7 @@ interface WaterResult {
   uncertaintyPct: number | null;
 }
 
-interface CostResult {
+export interface CostResult {
   totalCost: number;
   inputCost: number;
   outputCost: number;
@@ -236,6 +236,7 @@ export interface EnergyOverride {
 interface EnrichOptions {
   provider: string;
   region?: string | null;
+  gridIntensityGco2eKwh?: number;
   priceMultiplier?: number;
   energyOverride?: EnergyOverride | null;
   wueOverride?: number | null;
@@ -389,7 +390,9 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
   event.cache_energy_saving_wh =
     baselineEnergy === null ? null : Math.max(0, baselineEnergy - energy.energyWh);
 
-  const grid = getCarbonIntensity(options.region ?? event.region);
+  const grid: GridIntensity = options.gridIntensityGco2eKwh !== undefined
+    ? { intensity: options.gridIntensityGco2eKwh, signalQuality: "live", timestamp: null }
+    : getCarbonIntensity(options.region ?? event.region);
   event.signal_quality = grid.signalQuality;
   event.grid_intensity_gco2e_kwh = grid.intensity;
   event.grid_intensity_timestamp = grid.timestamp;
@@ -743,6 +746,40 @@ export function lifecycleWarning(model: string, at: Date = new Date()): string |
     : `'${name}' was shut down on ${since}, so its cost uses the last published price.`;
 }
 
+/** Human-readable dropdown label naming any shutdown or reroute on `at`. */
+export function formatModelLabel(model: string, at: Date = new Date()): string {
+  const row = PRICING[model];
+  if (row?.answered_by) {
+    return `${model} (answered by ${row.answered_by})`;
+  }
+  const since = row?.shutdown_on;
+  if (!since) {
+    return model;
+  }
+  if (lifecycleDay(at) < since) {
+    return `${model} (shuts down ${since})`;
+  }
+  return row?.routes_to
+    ? `${model} (now answered by ${row.routes_to})`
+    : `${model} (shut down ${since})`;
+}
+
+/** Models in the bundled energy registry with their confidence tier. */
+export function getRegistryModels(): Array<{ id: string; tier: number }> {
+  return Object.entries(ENERGY).map(([id, entry]) => ({
+    id,
+    tier: entry.tier ?? 3,
+  }));
+}
+
+/** Bundled annual grid carbon intensity averages (gCO2e/kWh). */
+export function getGlobalGridAverages(): { global: number; regions: Record<string, number> } {
+  return {
+    global: numericOrDefault(GLOBAL_AVERAGES.global, 459),
+    regions: { ...(GLOBAL_AVERAGES.regions ?? {}) },
+  };
+}
+
 /** The registry entry a model name matches, before any provider rerouting. */
 function resolveRegistryName(model: string): ModelMatch {
   if (typeof model !== "string") {
@@ -825,18 +862,19 @@ function effectiveTextInputTokens(
   return Math.max(0, inTok - visualTotal);
 }
 
-function calculateEnergy(
+export function calculateEnergy(
   inputTokens: number,
   outputTokens: number,
   model: string,
-  cacheReadTokens: number,
+  cacheReadTokens: number = 0,
   nImages: number = 0,
   imageInputTokens: number = 0,
   energyOverride: EnergyOverride | null = null,
+  at: Date = new Date(),
 ): EnergyResult {
   const inTokens = Math.max(0, inputTokens);
   const outTokens = Math.max(0, outputTokens);
-  const resolved = resolveModelMatch(model);
+  const resolved = resolveModelMatch(model, at);
 
   let whIn: number;
   let whOut: number;
@@ -973,12 +1011,12 @@ export function effectivePrice(entry: PricingEntry, at: Date = new Date()): Pric
   return entry;
 }
 
-function calculateCost(
+export function calculateCost(
   inputTokens: number,
   outputTokens: number,
   model: string,
-  cacheReadTokens: number,
-  cacheCreationTokens: number,
+  cacheReadTokens: number = 0,
+  cacheCreationTokens: number = 0,
   at: Date = new Date(),
 ): CostResult {
   const resolved = resolveModelMatch(model, at);
@@ -1073,11 +1111,11 @@ function calculateTieredCost(
   return tokens * baseRatePer1k * tierMultiplier / 1000;
 }
 
-function calculateCarbon(
+export function calculateCarbon(
   energyWh: number,
   gridIntensityGco2eKwh: number,
   model: string,
-  providerHint: string,
+  providerHint: string = "",
 ): CarbonResult {
   const [pue, pueTier, pueSource] = getProviderPue(model, providerHint);
   const intensity = sanitizeIntensity(gridIntensityGco2eKwh);
@@ -1089,15 +1127,15 @@ function calculateCarbon(
   };
 }
 
-function calculateWater(
+export function calculateWater(
   energyWh: number,
   model: string,
-  providerHint: string,
-  region: string | null | undefined,
-  wueOverride: number | null | undefined,
-  wueBoundary: string | null | undefined,
-  waterAccountingKind: string | null | undefined,
-  wueUncertaintyPct: number | null | undefined,
+  providerHint: string = "",
+  region: string | null | undefined = null,
+  wueOverride: number | null | undefined = null,
+  wueBoundary: string | null | undefined = null,
+  waterAccountingKind: string | null | undefined = null,
+  wueUncertaintyPct: number | null | undefined = null,
 ): WaterResult {
   if (wueOverride !== undefined && wueOverride !== null) {
     if (Number.isFinite(wueOverride) && wueOverride >= 0) {
@@ -1229,7 +1267,7 @@ function getCarbonIntensity(region: string | null | undefined): GridIntensity {
   };
 }
 
-function getProviderPue(model: string, providerHint: string): [number, number, string] {
+export function getProviderPue(model: string, providerHint: string = ""): [number, number, string] {
   // Explicit hint: the caller names the operator, so the only open question is
   // whether that operator publishes its own figure.
   const provider = providerHint.toLowerCase();

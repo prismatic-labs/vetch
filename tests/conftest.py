@@ -70,12 +70,15 @@ def _guard_network() -> None:
 
 _guard_network()
 
+import vetch.storage as _storage  # noqa: E402
 from vetch.calculation import _reset_registries  # noqa: E402
 from vetch.config import _reset_config  # noqa: E402
 from vetch.sensing.cache import reset_file_cache  # noqa: E402
 from vetch.sensing.grid import reset_fetch_state  # noqa: E402
 from vetch.stats import _reset_session_stats  # noqa: E402
 from vetch.storage import _reset_loss_state  # noqa: E402
+
+_DEFAULT_DB_PATH = _storage.DB_PATH
 
 
 @pytest.fixture(autouse=True)
@@ -104,3 +107,19 @@ def reset_global_state():
     reset_file_cache()
     reset_fetch_state()
     _reset_session_stats()
+    _reset_storage()
+
+
+def _reset_storage() -> None:
+    """Leave local storage off and on its default path after every test.
+
+    A test that turns storage on and leaves it on changes the tests that run
+    after it in the same process: the MCP budget tool and the audit read
+    whatever the store holds. Which tests share a process depends on how
+    pytest-xdist assigns files to workers, so a leak shows up on one machine
+    and not another.
+    """
+    if _storage._STORAGE_ENABLED:
+        _storage.shutdown_storage()
+        _storage.configure_storage(enabled=False)
+    _storage.DB_PATH = _DEFAULT_DB_PATH

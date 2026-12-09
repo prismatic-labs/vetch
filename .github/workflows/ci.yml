@@ -120,11 +120,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[test]"
 
-      - name: Regenerate calculator embed
+      - name: Install the AI SDK package's pinned build tools
+        working-directory: packages/vetch-ai-sdk
+        run: npm ci
+
+      - name: Regenerate the calculator page and its compiled calculator
         run: python scripts/build_calculator.py
 
-      - name: Assert calculator HTML is up to date
-        run: git diff --exit-code docs/calculator/index.html
+      - name: Assert the calculator folder is up to date
+        run: git diff --exit-code docs/calculator/
 
       - name: Calculator parity tests
         run: pytest tests/test_calculator_parity.py -v --no-cov

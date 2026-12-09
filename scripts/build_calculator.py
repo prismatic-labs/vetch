@@ -1,226 +1,172 @@
 #!/usr/bin/env python3
-"""Regenerate docs/calculator/index.html from the live registry files.
+"""Build the static web calculator in docs/calculator/ from the TypeScript SDK.
 
-Run after any change to energy.json, pricing.json, or global_averages.json:
+Copies the compiled TypeScript calculator modules and the live registry JSON
+files into docs/calculator/calc/, and updates the Content-Security-Policy
+hashes in docs/calculator/index.html.
+
+Run after any change to packages/vetch-ai-sdk/src/calculation.ts, the registry
+JSON files, or docs/calculator/index.html:
     python scripts/build_calculator.py
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
-from vetch.calculation import (
-    DEFAULT_PUE,
-    PROMPT_LENGTH_MEDIUM_THRESHOLD,
-    PROMPT_LENGTH_SHORT_THRESHOLD,
-    PROVIDER_PUE,
-    _infer_wue_provider_from_model,
-    infer_provider_for_model,
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PY_SRC = REPO_ROOT / "src" / "vetch"
+SDK_DIR = REPO_ROOT / "packages" / "vetch-ai-sdk"
+SDK_DIST = SDK_DIR / "dist"
+CALCULATOR_DIR = REPO_ROOT / "docs" / "calculator"
+CALCULATOR_HTML = CALCULATOR_DIR / "index.html"
+CALC_OUT_DIR = CALCULATOR_DIR / "calc"
+
+JS_MODULES = (
+    "calculation.js",
+    "node-capability.js",
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-ENERGY_PATH = REPO_ROOT / "src/vetch/registry/energy.json"
-PRICING_PATH = REPO_ROOT / "src/vetch/registry/pricing.json"
-AVERAGES_PATH = REPO_ROOT / "src/vetch/sensing/global_averages.json"
-WUE_PATH = REPO_ROOT / "src/vetch/registry/wue.json"
-CALCULATOR_PATH = REPO_ROOT / "docs/calculator/index.html"
+REGISTRY_FILES = (
+    "registry/aliases.json",
+    "registry/energy.json",
+    "registry/pricing.json",
+    "registry/wue.json",
+    "sensing/global_averages.json",
+    "sensing/region_zones.json",
+)
 
-# Human-readable labels for cloud regions shown in the dropdown
-REGION_LABELS: dict[str, str] = {
-    "us-east-1": "US East — Virginia",
-    "us-east-2": "US East — Ohio",
-    "us-west-1": "US West — N. California",
-    "us-west-2": "US West — Oregon",
-    "ca-central-1": "Canada — Central",
-    "northamerica-northeast1": "Canada — Montréal",
-    "sa-east-1": "South America — São Paulo",
-    "southamerica-east1": "South America — São Paulo (GCP)",
-    "eu-west-1": "Europe — Ireland",
-    "eu-west-2": "Europe — London",
-    "eu-west-3": "Europe — Paris",
-    "eu-central-1": "Europe — Frankfurt",
-    "europe-west1": "Europe — Belgium",
-    "europe-west2": "Europe — London (GCP)",
-    "europe-west3": "Europe — Frankfurt (GCP)",
-    "europe-west4": "Europe — Netherlands",
-    "europe-north1": "Europe — Finland",
-    "ap-northeast-1": "Asia Pacific — Tokyo",
-    "ap-northeast-2": "Asia Pacific — Seoul",
-    "ap-southeast-1": "Asia Pacific — Singapore",
-    "ap-southeast-2": "Asia Pacific — Sydney",
-    "ap-south-1": "Asia Pacific — Mumbai",
-    "asia-east1": "Asia Pacific — Taiwan (GCP)",
-    "asia-southeast1": "Asia Pacific — Singapore (GCP)",
-    "asia-northeast1": "Asia Pacific — Tokyo (GCP)",
-    "australia-southeast1": "Australia — Sydney",
-    "us-central1": "US Central — Iowa (GCP)",
-}
+_SOURCEMAP_RE = re.compile(r"\n?//# sourceMappingURL=[^\n]*\n?$")
+_STYLE_RE = re.compile(r"<style\b[^>]*>(.*?)</style>", re.DOTALL | re.IGNORECASE)
+_SCRIPT_RE = re.compile(r"<script\b([^>]*)>(.*?)</script>", re.DOTALL | re.IGNORECASE)
+_SRC_ATTR_RE = re.compile(r"\bsrc\s*=", re.IGNORECASE)
+_INLINE_STYLE_ATTR_RE = re.compile(r"\sstyle\s*=", re.IGNORECASE)
+_CSP_META_RE = re.compile(
+    r'<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*"\s*/?>',
+    re.IGNORECASE,
+)
 
 
-def _load_wue_registry() -> dict[str, dict]:
-    data = json.loads(WUE_PATH.read_text())
-    return {
-        k: v
-        for k, v in data.items()
-        if not k.startswith("_") and isinstance(v, dict) and "value" in v
-    }
+def strip_sourcemap_comment(js_text: str) -> str:
+    """Remove trailing sourceMappingURL comment so browsers do not 404 on .map files."""
+    return _SOURCEMAP_RE.sub("", js_text).rstrip("\n") + "\n"
 
 
-def _calculator_wue(wue_registry: dict[str, dict]) -> dict[str, dict]:
-    """Sourced provider and regional WUE records used by the calculator."""
-    return {
-        key: {
-            "value": float(entry["value"]),
-            "tier": int(entry["tier"]),
-            "boundary": str(entry["boundary"]),
-            "accounting": str(entry["accounting"]),
-        }
-        for key, entry in sorted(wue_registry.items())
-    }
+def _sha256_csp(content: str) -> str:
+    digest = hashlib.sha256(content.encode("utf-8")).digest()
+    return f"'sha256-{base64.b64encode(digest).decode('ascii')}'"
 
 
-def build_calc_constants() -> dict:
-    wue_registry = _load_wue_registry()
-    # sorted() makes embed output deterministic: a bare set() iterates in
-    # PYTHONHASHSEED-dependent order, which shuffles the JSON key order each
-    # run and breaks the "rebuild -> git diff --exit-code" CI gate.
-    return {
-        "prompt_short_threshold": PROMPT_LENGTH_SHORT_THRESHOLD,
-        "prompt_medium_threshold": PROMPT_LENGTH_MEDIUM_THRESHOLD,
-        "default_pue": DEFAULT_PUE,
-        "provider_pue": PROVIDER_PUE,
-        "provider_wue": _calculator_wue(wue_registry),
-    }
+def build_csp(html: str) -> str:
+    """Compute a strict Content-Security-Policy with hashes for inline blocks."""
+    if _INLINE_STYLE_ATTR_RE.search(html):
+        raise ValueError(
+            "docs/calculator/index.html contains an inline style= attribute, "
+            "which is blocked by the strict style-src CSP."
+        )
 
+    style_hashes = [_sha256_csp(m.group(1)) for m in _STYLE_RE.finditer(html)]
+    script_hashes: list[str] = []
+    for match in _SCRIPT_RE.finditer(html):
+        attrs, body = match.group(1), match.group(2)
+        if _SRC_ATTR_RE.search(attrs):
+            raise ValueError(
+                f"docs/calculator/index.html has an external <script {attrs.strip()}> tag; "
+                "all scripts must be local ES modules or hashed inline scripts."
+            )
+        script_hashes.append(_sha256_csp(body))
 
-def build_models(energy: dict, pricing: dict) -> dict:
-    models = {}
-    for model, entry in energy.items():
-        price = pricing.get(model, {})
-        provider = infer_provider_for_model(model) or "default"
-        water_provider = _infer_wue_provider_from_model(model)
-
-        obj: dict = {
-            "tier": entry["tier"],
-            "arch": entry.get("architecture", "dense"),
-            "params": entry.get("total_params_b", 0),
-            "active": entry.get("active_params_b", 0),
-            "prov": provider,
-            "water_prov": water_provider,
-            "usd_in": price.get("usd_per_1k_input", 0.0),
-            "usd_out": price.get("usd_per_1k_output", 0.0),
-        }
-
-        # A shut-down model the provider now answers with another one is estimated
-        # as that model in the browser, by today's date (see servedModel).
-        if price.get("shutdown_on"):
-            obj["shut"] = price["shutdown_on"]
-            if price.get("routes_to"):
-                obj["to"] = price["routes_to"]
-        elif price.get("answered_by"):
-            obj["by"] = price["answered_by"]
-
-        # Open weights have no provider list price: the page shows none, not $0.
-        if price.get("cost_scope") == "model_license_only":
-            obj["noprice"] = True
-
-        # Dated prices (e.g. an introductory rate) are chosen in the browser by
-        # today's date, so the page stays right without being rebuilt.
-        periods = []
-        for period in price.get("price_periods") or []:
-            item: dict = {}
-            for src, dst in (
-                ("effective_from", "from"),
-                ("effective_until", "until"),
-                ("usd_per_1k_input", "usd_in"),
-                ("usd_per_1k_output", "usd_out"),
-            ):
-                if src in period:
-                    item[dst] = period[src]
-            periods.append(item)
-        if periods:
-            obj["periods"] = periods
-
-        tier_threshold = price.get("tier_threshold")
-        if tier_threshold is not None:
-            obj["tier_th"] = int(tier_threshold)
-            tier_mi = price.get("tier_multiplier_input") or price.get("tier_multiplier")
-            tier_mo = price.get("tier_multiplier_output") or price.get("tier_multiplier")
-            if tier_mi is not None:
-                obj["tier_mi"] = float(tier_mi)
-            if tier_mo is not None:
-                obj["tier_mo"] = float(tier_mo)
-
-        if "prompt_length" in entry:
-            pl = entry["prompt_length"]
-            obj["pl"] = True
-            for cat, key in [("short", "s"), ("medium", "m"), ("long", "l")]:
-                if cat in pl:
-                    obj[f"wh_in_{key}"] = pl[cat]["wh_per_1k_input"]
-                    obj[f"wh_out_{key}"] = pl[cat]["wh_per_1k_output"]
-        else:
-            obj["wh_in"] = entry["wh_per_1k_input"]
-            obj["wh_out"] = entry["wh_per_1k_output"]
-
-        models[model] = obj
-
-    return models
-
-
-def build_grid_regions(averages: dict) -> dict:
-    regions = {"global": {"label": "Global average", "gco2": averages.get("global", 459)}}
-    for key, gco2 in averages.get("regions", {}).items():
-        label = REGION_LABELS.get(key, key)
-        regions[key] = {"label": label, "gco2": gco2}
-    return regions
-
-
-def inject(html: str, models: dict, grid_regions: dict, calc_constants: dict) -> str:
-    models_js = "const MODELS = " + json.dumps(models, separators=(",", ":")) + ";"
-    grid_js = "const GRID_REGIONS = " + json.dumps(grid_regions, separators=(",", ":")) + ";"
-    constants_js = (
-        "const CALC_CONSTANTS = "
-        + json.dumps(calc_constants, separators=(",", ":"))
-        + ";"
+    script_src = " ".join(["'self'", *script_hashes])
+    style_src = " ".join(["'self'", *style_hashes])
+    return (
+        "default-src 'none'; "
+        f"script-src {script_src}; "
+        f"style-src {style_src}; "
+        "connect-src 'self'; "
+        "img-src 'self'; "
+        "base-uri 'none'; "
+        "form-action 'none'"
     )
 
-    html = re.sub(r"const MODELS = \{.*?\};", lambda _: models_js, html, flags=re.DOTALL)
-    html = re.sub(r"const GRID_REGIONS = \{.*?\};", lambda _: grid_js, html, flags=re.DOTALL)
-    html = re.sub(
-        r"const CALC_CONSTANTS = \{.*?\};",
-        lambda _: constants_js,
-        html,
-        flags=re.DOTALL,
+
+def inject_csp(html: str) -> tuple[str, str]:
+    """Update the CSP <meta> tag in html and return (updated_html, csp_value)."""
+    csp = build_csp(html)
+    meta_tag = f'<meta http-equiv="Content-Security-Policy" content="{csp}">'
+    if not _CSP_META_RE.search(html):
+        raise ValueError(
+            "docs/calculator/index.html is missing a "
+            '<meta http-equiv="Content-Security-Policy" ...> placeholder.'
+        )
+    updated = _CSP_META_RE.sub(lambda _: meta_tag, html, count=1)
+    return updated, csp
+
+
+def _compile_typescript_if_available() -> bool:
+    """Run local tsc if packages/vetch-ai-sdk/node_modules is installed.
+
+    Never fetches from the network. In CI jobs that do not run npm ci (such as
+    the Python-only calculator job), this returns False and leaves the committed
+    compiled modules in docs/calculator/calc/ intact; the ai-sdk CI job verifies
+    those modules match a fresh tsc build byte-for-byte.
+    """
+    tsc = SDK_DIR / "node_modules" / ".bin" / "tsc"
+    if not tsc.is_file():
+        return False
+    subprocess.run(
+        [str(tsc), "-p", str(SDK_DIR / "tsconfig.json")],
+        cwd=str(SDK_DIR),
+        check=True,
     )
-    return html
+    return True
+
+
+def sync_calculator_assets() -> bool:
+    """Copy compiled TS modules (when built) and live registry JSON into docs/calculator/calc/."""
+    CALC_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    compiled = _compile_typescript_if_available()
+    if compiled:
+        for name in JS_MODULES:
+            src = SDK_DIST / name
+            dst = CALC_OUT_DIR / name
+            cleaned = strip_sourcemap_comment(src.read_text(encoding="utf-8"))
+            dst.write_text(cleaned, encoding="utf-8")
+    else:
+        missing = [name for name in JS_MODULES if not (CALC_OUT_DIR / name).is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"Missing compiled calculator modules in {CALC_OUT_DIR}: {missing}. "
+                "Run `npm ci` in packages/vetch-ai-sdk and re-run scripts/build_calculator.py."
+            )
+
+    for rel in REGISTRY_FILES:
+        src = PY_SRC / rel
+        dst = CALC_OUT_DIR / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dst)
+
+    return compiled
 
 
 def main() -> None:
-    energy = json.loads(ENERGY_PATH.read_text())
-    pricing = json.loads(PRICING_PATH.read_text())
-    averages = json.loads(AVERAGES_PATH.read_text())
-    html = CALCULATOR_PATH.read_text()
+    compiled = sync_calculator_assets()
+    html = CALCULATOR_HTML.read_text(encoding="utf-8")
+    updated, csp = inject_csp(html)
+    CALCULATOR_HTML.write_text(updated, encoding="utf-8")
 
-    models = build_models(energy, pricing)
-    grid_regions = build_grid_regions(averages)
-    calc_constants = build_calc_constants()
-    updated = inject(html, models, grid_regions, calc_constants)
-
-    CALCULATOR_PATH.write_text(updated)
-
-    tier1 = sum(1 for v in models.values() if v["tier"] == 1)
-    tier3 = sum(1 for v in models.values() if v["tier"] == 3)
-    print(f"Updated {CALCULATOR_PATH.relative_to(REPO_ROOT)}")
-    print(f"  {len(models)} models ({tier1} Tier 1, {tier3} Tier 3)")
-    providers: dict[str, int] = {}
-    for m in models:
-        p = models[m]["prov"]
-        providers[p] = providers.get(p, 0) + 1
-    for p, count in sorted(providers.items()):
-        pue = PROVIDER_PUE.get(p, DEFAULT_PUE)
-        print(f"  {p}: {count} models @ PUE {pue}")
+    energy = json.loads((CALC_OUT_DIR / "registry/energy.json").read_text(encoding="utf-8"))
+    tier1 = sum(1 for v in energy.values() if isinstance(v, dict) and v.get("tier") == 1)
+    tier3 = sum(1 for v in energy.values() if isinstance(v, dict) and v.get("tier") == 3)
+    mode = "recompiled TypeScript" if compiled else "kept committed JS (local tsc absent)"
+    print(f"Updated {CALCULATOR_HTML.relative_to(REPO_ROOT)} ({mode})")
+    print(f"  {len(energy)} models ({tier1} Tier 1, {tier3} Tier 3)")
+    print(f"  CSP: {csp}")
 
 
 if __name__ == "__main__":
