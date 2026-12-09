@@ -25,7 +25,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, cast
 
-from vetch._security import describe_error
+from vetch._security import _ensure_owner_dir, _restrict_owner_only, describe_error
 from vetch.schema import InferenceEvent
 
 logger = logging.getLogger(__name__)
@@ -218,6 +218,47 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
+def _restrict_db_files(db_path: Path) -> None:
+    """Tighten the database and its WAL sidecars to mode 0600 when they exist."""
+    base = os.fspath(db_path)
+    for path in (db_path, Path(base + "-wal"), Path(base + "-shm")):
+        if path.exists():
+            _restrict_owner_only(path, 0o600)
+
+
+def _tighten_existing_store(db_path: Path) -> None:
+    """Tighten a store that is already on disk. Missing paths are left for creation."""
+    parent = db_path.parent
+    if parent.exists():
+        _restrict_owner_only(parent, 0o700)
+    _restrict_db_files(db_path)
+
+
+def _create_private_db(db_path: Path) -> bool:
+    """Create a missing database at mode 0600. Return False when it is not a file."""
+    if not db_path.exists():
+        try:
+            fd = os.open(os.fspath(db_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            logger.warning("Could not create %s: %s", db_path, describe_error(exc))
+            return False
+        else:
+            os.close(fd)
+    if not db_path.is_file():
+        logger.warning("Could not create %s: not a file", db_path)
+        return False
+    _restrict_db_files(db_path)
+    return True
+
+
+def _commit_private(conn: sqlite3.Connection) -> None:
+    """Commit, then tighten files created by the transaction (the WAL in particular)."""
+    conn.commit()
+    _restrict_db_files(DB_PATH)
+
+
 def _get_connection() -> sqlite3.Connection:
     """Get or create a reusable SQLite connection (thread-safe).
 
@@ -231,10 +272,14 @@ def _get_connection() -> sqlite3.Connection:
             if not DB_PATH.exists():
                 _init_db()
             else:
+                _tighten_existing_store(DB_PATH)
                 _migrate_db()
+            if not DB_PATH.is_file():
+                raise sqlite3.OperationalError("unable to open database file")
             _connection_pool = sqlite3.connect(DB_PATH, check_same_thread=False)
             _configure_connection(_connection_pool)
             _connection_pool.row_factory = sqlite3.Row
+            _restrict_db_files(DB_PATH)
             _register_atexit()
         return _connection_pool
 
@@ -295,6 +340,8 @@ def configure_storage(enabled: bool = True, path: Path | None = None) -> None:
         shutdown_storage()
 
     _STORAGE_ENABLED = enabled
+    if enabled and DB_PATH.parent.exists():
+        _tighten_existing_store(DB_PATH)
 
 
 def is_storage_enabled() -> bool:
@@ -303,21 +350,16 @@ def is_storage_enabled() -> bool:
 
 def _init_db() -> None:
     """Initialize the SQLite database schema."""
-    if not DB_PATH.parent.exists():
-        try:
-            DB_PATH.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        except OSError:
-            return  # Fail safe if readonly fs
+    try:
+        _ensure_owner_dir(DB_PATH.parent)
+    except OSError:
+        return  # Fail safe if readonly fs
+    if not _create_private_db(DB_PATH):
+        return
 
     conn = sqlite3.connect(DB_PATH)
     _configure_connection(conn)
-
-    # Ensure restrictive permissions on the database file
-    try:
-        if DB_PATH.exists():
-            DB_PATH.chmod(0o600)
-    except OSError:
-        pass  # Best effort
+    _restrict_db_files(DB_PATH)
     try:
         cursor = conn.cursor()
 
@@ -389,7 +431,7 @@ def _init_db() -> None:
             "ON daily_usage(dimension, value, day)"
         )
 
-        conn.commit()
+        _commit_private(conn)
     finally:
         conn.close()
 
@@ -490,7 +532,7 @@ def _migrate_db() -> None:
         if "tags_json" not in intv_cols:
             conn.execute("ALTER TABLE interventions ADD COLUMN tags_json TEXT")
 
-        conn.commit()
+        _commit_private(conn)
         conn.close()
     except Exception as exc:
         logger.debug("Vetch DB migration skipped: %s", describe_error(exc))
@@ -549,7 +591,7 @@ def store_intervention(
                     advisory_code,
                 ),
             )
-            conn.commit()
+            _commit_private(conn)
     except Exception as exc:
         logger.debug("Failed to store intervention: %s", describe_error(exc))
 
@@ -701,7 +743,7 @@ def _write_batch(batch: list[_StoredEvent]) -> None:
                         _insert_stored_event(cursor, stored)
                     _insert_losses(cursor, losses)
                     _maybe_auto_compact_locked(cursor, len(batch))
-                    conn.commit()
+                    _commit_private(conn)
                 except BaseException:
                     _rollback_quietly(conn)
                     raise
@@ -744,7 +786,7 @@ def _write_pending_losses() -> None:
         with _connection_lock:
             try:
                 _insert_losses(conn.cursor(), losses)
-                conn.commit()
+                _commit_private(conn)
             except BaseException:
                 _rollback_quietly(conn)
                 raise
@@ -1494,8 +1536,9 @@ def compact_storage(raw_retention_days: int = _DEFAULT_RAW_RETENTION_DAYS) -> in
             (cutoff.isoformat(),),
         )
         deleted = cursor.rowcount
-        conn.commit()
+        _commit_private(conn)
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        _restrict_db_files(DB_PATH)
     return int(deleted)
 
 

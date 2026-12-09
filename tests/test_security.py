@@ -259,16 +259,19 @@ class TestConnectionPoolUsage:
                     query_usage(start, end)
                 except Exception:
                     pass  # Ignore errors, we just want to check connect() calls
+                opened = mock_connect.call_count
+                try:
+                    query_usage(start, end)
+                except Exception:
+                    pass
 
-                # sqlite3.connect should only be called for _init_db (once)
-                # NOT for query_usage itself (should use _get_connection pool)
-                # If DB already exists, connect() should NOT be called at all
-                if db_path.exists():
-                    # After initial setup, no new connections should be opened
-                    assert mock_connect.call_count <= 1, (
-                        f"query_usage() opened {mock_connect.call_count} new connections. "
-                        "Should use connection pool instead."
-                    )
+                # The first use may open the database to create it and once for
+                # the pool. A later query reuses the pool.
+                assert mock_connect.call_count == opened
+                assert opened <= 2, (
+                    f"query_usage() opened {opened} new connections. "
+                    "Should use connection pool instead."
+                )
 
 
 class TestEmitterPathValidation:

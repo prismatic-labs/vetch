@@ -89,32 +89,8 @@ _ALIASES: dict[str, str] | None = None
 
 
 
-def _load_json_with_override(default_path: Path, override_name: str) -> dict[str, Any]:
-    """Load JSON file with optional local override.
-
-    Checks for:
-    1. .vetch/{override_name} in current directory
-    2. default_path
-
-    Args:
-        default_path: Path to the bundled registry file.
-        override_name: Name of the override file (e.g., "energy.json").
-
-    Returns:
-        Loaded dictionary.
-    """
-    # Check for local override
-    cwd = Path(os.getcwd())
-    local_override = cwd / ".vetch" / override_name
-
-    if local_override.exists():
-        try:
-            logger.info(f"Loading local registry override: {local_override}")
-            return cast("dict[str, Any]", json.loads(local_override.read_text()))
-        except Exception as e:
-            logger.warning(f"Failed to load override {local_override}: {describe_error(e)}")
-
-    # Fallback to default
+def _load_bundled_registry(default_path: Path) -> dict[str, Any]:
+    """Load one bundled registry file."""
     try:
         return cast("dict[str, Any]", json.loads(default_path.read_text()))
     except Exception as e:
@@ -126,98 +102,48 @@ def _load_registry() -> None:
     """Load registry files into memory.
 
     Checks in order:
-    1. VETCH_REGISTRY_PATH (offline/air-gapped mode)
-    2. Local .vetch/ overrides
-    3. Bundled defaults
-    4. Remote registry merge (if enabled)
+    1. VETCH_REGISTRY_PATH, when a file there passes the document check
+    2. Bundled defaults
     """
     global _ENERGY, _PRICING, _ALIASES
 
-    # Check for offline mode
+    from vetch.registry.files import (
+        load_offline_registry,
+        note_ignored_cwd_registry,
+        note_retired_remote_switch,
+    )
+
+    note_retired_remote_switch()
+    if _ENERGY is None or _PRICING is None or _ALIASES is None:
+        note_ignored_cwd_registry()
     offline_path = os.environ.get("VETCH_REGISTRY_PATH")
 
     if _ENERGY is None:
         if offline_path:
-            from vetch.registry.remote import load_offline_registry
-
             offline_energy = load_offline_registry(offline_path, "energy.json")
             if offline_energy is not None:
                 _ENERGY = cast("dict[str, dict[str, Any]]", offline_energy)
 
         if _ENERGY is None:
-            _ENERGY = cast(
-                "dict[str, dict[str, Any]]",
-                _load_json_with_override(_ENERGY_PATH, "energy.json"),
-            )
-
-        # Merge with remote registry if enabled
-        _ENERGY = _merge_remote_energy(_ENERGY)
+            _ENERGY = cast("dict[str, dict[str, Any]]", _load_bundled_registry(_ENERGY_PATH))
 
     if _PRICING is None:
         if offline_path:
-            from vetch.registry.remote import load_offline_registry
-
             offline_pricing = load_offline_registry(offline_path, "pricing.json")
             if offline_pricing is not None:
                 _PRICING = cast("dict[str, dict[str, float]]", offline_pricing)
 
         if _PRICING is None:
-            _PRICING = cast(
-                "dict[str, dict[str, float]]",
-                _load_json_with_override(_PRICING_PATH, "pricing.json"),
-            )
-
-        # Merge with remote registry if enabled
-        _PRICING = _merge_remote_pricing(_PRICING)
+            _PRICING = cast("dict[str, dict[str, float]]", _load_bundled_registry(_PRICING_PATH))
 
     if _ALIASES is None:
         if offline_path:
-            from vetch.registry.remote import load_offline_registry
-
             offline_aliases = load_offline_registry(offline_path, "aliases.json")
             if offline_aliases is not None:
                 _ALIASES = cast("dict[str, str]", offline_aliases)
 
         if _ALIASES is None:
-            _ALIASES = cast(
-                "dict[str, str]", _load_json_with_override(_ALIASES_PATH, "aliases.json")
-            )
-
-
-def _merge_remote_energy(bundled: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Merge bundled energy data with remote if available.
-
-    Skips merge if bundled data is empty (indicates load failure).
-    """
-    if not bundled:
-        return bundled
-    try:
-        from vetch.registry.remote import get_remote_fetcher
-
-        fetcher = get_remote_fetcher()
-        if fetcher is not None:
-            return cast("dict[str, dict[str, Any]]", fetcher.get_energy(bundled))
-    except Exception as e:
-        logger.debug(f"Failed to merge remote energy registry: {describe_error(e)}")
-    return bundled
-
-
-def _merge_remote_pricing(bundled: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
-    """Merge bundled pricing data with remote if available.
-
-    Skips merge if bundled data is empty (indicates load failure).
-    """
-    if not bundled:
-        return bundled
-    try:
-        from vetch.registry.remote import get_remote_fetcher
-
-        fetcher = get_remote_fetcher()
-        if fetcher is not None:
-            return cast("dict[str, dict[str, float]]", fetcher.get_pricing(bundled))
-    except Exception as e:
-        logger.debug(f"Failed to merge remote pricing registry: {describe_error(e)}")
-    return bundled
+            _ALIASES = cast("dict[str, str]", _load_bundled_registry(_ALIASES_PATH))
 
 
 def _reset_registries() -> None:

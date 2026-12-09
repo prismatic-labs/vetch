@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Remote registry updates. `VETCH_REGISTRY_REMOTE`, `VETCH_REGISTRY_URL`, `VETCH_REGISTRY_REFRESH_HOURS`, and `vetch registry freeze` are gone. Prices and energy ship with each release. `VETCH_REGISTRY_PATH` still loads your own energy, pricing, and alias files. A file that does not match the bundled shape is ignored, and the bundled registry is used instead.
+- A `.vetch` directory in the working directory no longer supplies energy, pricing, or alias data. When one of those files is present, Vetch warns once and keeps the bundled registry, or the files in `VETCH_REGISTRY_PATH`.
+
 ## [0.13.3] - 2026-12-08
 
 ### Added: shutdown dates for Anthropic models and older OpenAI and Gemini models

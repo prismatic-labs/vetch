@@ -3,7 +3,7 @@
 Focus on critical paths: k8s probes work, endpoints don't crash.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -36,21 +36,14 @@ class TestHealthStatus:
         assert "T" in health["timestamp"]
 
 
-    def test_health_check_with_circuit_breaker_open(self):
-        """Test health status when circuit breaker is open."""
+    def test_health_has_no_registry_circuit_breaker(self):
+        """Registry fetch is gone, so health does not report that breaker."""
         from vetch.health import get_health_status
 
-        mock_fetcher = MagicMock()
-        mock_fetcher._circuit_open_until = 9999999999.0
+        health = get_health_status()
 
-        with patch("vetch.registry.remote.get_remote_fetcher", return_value=mock_fetcher):
-            with patch("time.monotonic", return_value=0.0):
-                health = get_health_status()
-
-                assert "circuit_breaker" in health["components"]
-                assert health["components"]["circuit_breaker"]["status"] == "open"
-                assert not health["components"]["circuit_breaker"]["healthy"]
-                assert "circuit_breaker_open" in health["issues"]
+        assert "circuit_breaker" not in health["components"]
+        assert "circuit_breaker_open" not in health["issues"]
 
     def test_health_check_with_high_otlp_drops(self):
         """Test health status with high OTLP drop rate."""
@@ -119,20 +112,6 @@ class TestHealthStatus:
             assert health["components"]["tracking"]["status"] == "unhealthy"
             assert not health["components"]["tracking"]["healthy"]
             assert "compliance_violations" in health["issues"]
-
-    def test_health_check_handles_registry_exception(self):
-        """Test health check handles registry fetch exception gracefully."""
-        from vetch.health import get_health_status
-
-        with patch(
-            "vetch.registry.remote.get_remote_fetcher",
-            side_effect=Exception("Registry error"),
-        ):
-            health = get_health_status()
-
-            assert "circuit_breaker" in health["components"]
-            assert health["components"]["circuit_breaker"]["status"] == "unknown"
-            assert health["components"]["circuit_breaker"]["healthy"]
 
     def test_health_check_handles_otlp_exception(self):
         """Test health check handles OTLP stats exception gracefully."""

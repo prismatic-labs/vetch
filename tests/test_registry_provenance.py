@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
+from tests.minimal_env import minimal_env
 from vetch.calculation import (
     PROVIDER_PUE,
     PROVIDER_PUE_AS_OF,
@@ -31,11 +33,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def test_provenance_guard_passes() -> None:
     """The shipped registries satisfy the guard CI runs."""
-    result = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "check_registry_provenance.py")],
-        capture_output=True,
-        text=True,
-    )
+    with tempfile.TemporaryDirectory() as home:
+        result = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "check_registry_provenance.py")],
+            capture_output=True,
+            text=True,
+            env=minimal_env(home),
+        )
     assert result.returncode == 0, result.stdout + result.stderr
 
 

@@ -1193,34 +1193,9 @@ def status(args: argparse.Namespace) -> None:
         bundled_date = "unknown"
     print(f"  Bundled version: {bundled_date}")
 
-    # Check remote registry
-    remote_status = "disabled"
-    remote_version = "n/a"
-    try:
-        from vetch.registry.remote import get_remote_fetcher
+    from vetch.registry.files import note_retired_remote_switch
 
-        fetcher = get_remote_fetcher()
-        if fetcher is not None:
-            if fetcher.has_remote_data:
-                import time
-
-                age_s = time.monotonic() - fetcher.last_fetch_time
-                if age_s < 3600:
-                    age_str = f"{int(age_s / 60)}m ago"
-                else:
-                    age_str = f"{int(age_s / 3600)}h ago"
-                remote_version = f"fetched {age_str}"
-                remote_status = "connected"
-            else:
-                remote_status = "no data yet"
-        else:
-            remote_status = "disabled"
-    except Exception:
-        remote_status = "error"
-
-    print(f"  Remote status:   {remote_status}")
-    if remote_version != "n/a":
-        print(f"  Remote data:     {remote_version}")
+    note_retired_remote_switch()
 
     offline_path = os.environ.get("VETCH_REGISTRY_PATH")
     print(f"  Offline mode:    {'true (' + offline_path + ')' if offline_path else 'false'}")
@@ -1375,23 +1350,6 @@ def dashboard(args: argparse.Namespace) -> None:
         print(f"Dashboard exported to {output_path}")
     else:
         print(content)
-
-
-def registry_freeze(args: argparse.Namespace) -> None:
-    """Freeze remote registry to a local file."""
-    from vetch.registry.remote import freeze_registry
-
-    output = args.output or "vetch_registry.json"
-    print(f"Freezing registry to {output}...")
-
-    success = freeze_registry(output)
-    if success:
-        print(f"Registry frozen successfully to {output}")
-        print("Use VETCH_REGISTRY_PATH to load this in CI/CD:")
-        print(f"  export VETCH_REGISTRY_PATH={Path(output).parent}")
-    else:
-        print("Failed to freeze registry. Check network connectivity.")
-        sys.exit(1)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1739,19 +1697,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--list", action="store_true", help="List available dashboard templates"
     )
 
-    # Registry
-    reg_parser = subparsers.add_parser(
-        "registry", help="Manage model registry"
-    )
-    reg_subparsers = reg_parser.add_subparsers(dest="registry_command")
-    freeze_parser = reg_subparsers.add_parser(
-        "freeze", help="Freeze remote registry to local file"
-    )
-    freeze_parser.add_argument(
-        "--output", "-o", default="vetch_registry.json",
-        help="Output file path (default: vetch_registry.json)"
-    )
-
     # Config
     config_parser = subparsers.add_parser(
         "config", help="Manage Vetch configuration (PUE, region, etc.)"
@@ -1810,12 +1755,6 @@ def main() -> None:
         status(args)
     elif args.command == "dashboard":
         dashboard(args)
-    elif args.command == "registry":
-        if args.registry_command == "freeze":
-            registry_freeze(args)
-        else:
-            # Show registry subcommand help
-            parser.parse_args(["registry", "--help"])
     else:
         parser.print_help()
 

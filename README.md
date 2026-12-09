@@ -280,7 +280,6 @@ vetch compare --models gpt-4o,claude-3-opus,gemini-1.5-pro --input-tokens 1000
 vetch audit --window 24h --tags team=ml --format json         # stored-event audit
 vetch report --days 7 --tags team=ml                          # usage report
 vetch dashboard --export grafana --output dashboard.json
-vetch registry freeze --output vetch_registry.json            # freeze for CI/CD
 ```
 
 ## Self-hosted and raw HTTP
@@ -356,9 +355,7 @@ OpenAI-compatible endpoints work automatically with `vetch.instrument()` and are
 | `VETCH_OUTPUT` | Output target: `none` (default), `stderr`, a file path, or `logging` (events go to your app's own logging setup, at INFO on the `vetch.emitter` logger) |
 | `VETCH_THREAD_CONTEXT` | Set to `false` to stop work submitted to a `ThreadPoolExecutor` inside a `Session` or `wrap()` from belonging to it |
 | `VETCH_HOME` | Vetch home directory (default: `~/.vetch/`) |
-| `VETCH_REGISTRY_REMOTE` | Set to `false` to disable remote registry updates |
-| `VETCH_REGISTRY_PATH` | Path to offline registry directory (air-gapped environments) |
-| `VETCH_REGISTRY_URL` | Custom remote registry URL |
+| `VETCH_REGISTRY_PATH` | Directory of your own `energy.json`, `pricing.json`, and `aliases.json`. A file that does not match the bundled shape is ignored. |
 | `VETCH_SELF_HOSTED` | Force the self-hosted provider label when the host can't be auto-classified |
 | `ELECTRICITY_MAPS_API_KEY` | API key for live grid carbon intensity data |
 | `VETCH_CACHE_MODE` | Set to `memory-only` for serverless/Lambda environments |

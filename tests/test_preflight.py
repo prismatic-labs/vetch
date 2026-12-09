@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 import yaml  # the dev extra, which CI's test job installs
 
+from tests.minimal_env import minimal_env
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -118,10 +120,12 @@ def repo(tmp_path: Path) -> Path:
     path.mkdir()
 
     def git(*args: str) -> None:
+        home = path / "home"
+        home.mkdir(exist_ok=True)
         subprocess.run(
             ["git", "-c", "user.name=t", "-c", "user.email=t@example.org",
              "-c", "commit.gpgsign=false", "-C", str(path), *args],
-            check=True, capture_output=True,
+            check=True, capture_output=True, env=minimal_env(home),
         )
 
     git("init", "--quiet")

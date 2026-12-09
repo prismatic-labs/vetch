@@ -382,19 +382,15 @@ VOLUME ["/app/logs"]
 Vetch works **completely offline** using a local registry (no internet required):
 
 ```bash
-# Freeze registry for air-gapped environments
-vetch registry freeze --output /opt/vetch/registry.json
-
-# Configure offline mode
-export VETCH_REGISTRY_REMOTE=false
-export VETCH_REGISTRY_PATH=/opt/vetch/registry.json
+# Point at a directory of energy.json, pricing.json, and aliases.json
+export VETCH_REGISTRY_PATH=/opt/vetch/registry
 ```
 
 **Why this matters**:
 - **Privacy**: No outbound network calls
 - **Security**: Works in firewalled/air-gapped environments
 - **Reliability**: No dependency on external services
-- **Speed**: Zero cold-start latency from registry fetches
+- **Speed**: The bundled registry is already in the package
 
 This is ideal for:
 - Homelab setups

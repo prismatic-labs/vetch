@@ -62,7 +62,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from vetch._security import describe_error
+from vetch._security import _ensure_owner_dir, _restrict_owner_only, describe_error
 
 if TYPE_CHECKING:
     from vetch.calibrate import CalibrationResult
@@ -1039,11 +1039,7 @@ def write_record(record: dict[str, Any]) -> Path:
             + "\n  ".join(str(v) for v in incoherent)
         )
 
-    CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(CALIBRATION_DIR, 0o700)
-    except OSError:
-        pass
+    _ensure_owner_dir(CALIBRATION_DIR)
 
     identity = identity_from_dict(record["identity"])
     record = dict(record)
@@ -1064,11 +1060,7 @@ def write_record(record: dict[str, Any]) -> Path:
 
     if path.exists():
         archive_dir = CALIBRATION_DIR / "archive"
-        archive_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(archive_dir, 0o700)
-        except OSError:
-            pass
+        _ensure_owner_dir(archive_dir)
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         archived = archive_dir / f"{path.stem}.{stamp}.{os.getpid()}.json"
         # Collision within the same second: add monotonic ns.
@@ -1085,6 +1077,7 @@ def write_record(record: dict[str, Any]) -> Path:
             # than forbidden.
             _chown_to_invoking_user(archived)
             _chown_to_invoking_user(archive_dir)
+            _restrict_owner_only(archived, 0o600)
         except OSError as e:
             logger.warning("Could not archive previous calibration %s: %s", path, describe_error(e))
 
@@ -1105,10 +1098,7 @@ def write_record(record: dict[str, Any]) -> Path:
     except OSError:
         tmp.unlink(missing_ok=True)
         raise
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    _restrict_owner_only(path, 0o600)
     # 0600 plus root ownership would leave this unreadable by the user whose
     # directory it is. Do the directory too: it is created 0700 on first run,
     # and a root-owned directory locks out every future record as well.

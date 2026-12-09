@@ -1,7 +1,6 @@
 """Health check utilities for production monitoring.
 
 Provides status checks for Vetch components:
-- Registry circuit breaker state
 - OTLP export queue health
 - Tracking error counters
 - Memory cache status
@@ -53,37 +52,9 @@ def get_health_status() -> dict[str, Any]:
     components: dict[str, dict[str, Any]] = {}
     issues: list[str] = []
 
-    # Check registry circuit breaker
-    try:
-        from vetch.registry.remote import get_remote_fetcher
+    from vetch.registry.files import note_retired_remote_switch
 
-        fetcher = get_remote_fetcher()
-        if fetcher and fetcher._circuit_open_until > 0:
-            import time
-
-            if time.monotonic() < fetcher._circuit_open_until:
-                components["circuit_breaker"] = {
-                    "status": "open",
-                    "healthy": False,
-                    "message": "Circuit breaker open (registry fetch failing)",
-                }
-                issues.append("circuit_breaker_open")
-            else:
-                components["circuit_breaker"] = {
-                    "status": "closed",
-                    "healthy": True,
-                }
-        else:
-            components["circuit_breaker"] = {
-                "status": "closed",
-                "healthy": True,
-            }
-    except Exception as e:
-        components["circuit_breaker"] = {
-            "status": "unknown",
-            "healthy": True,  # Assume healthy if can't check
-            "message": f"Could not check: {describe_error(e)}",
-        }
+    note_retired_remote_switch()
 
     # Check OTLP queue
     try:

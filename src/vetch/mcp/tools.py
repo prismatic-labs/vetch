@@ -7,7 +7,9 @@ Privacy-first: no tool accepts or returns prompt/completion content.
 from __future__ import annotations
 
 import functools
+import json
 import os
+import re
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -27,15 +29,91 @@ from vetch.training import contextualize_footprint
 
 F = TypeVar("F", bound=Callable[..., dict[str, Any]])
 
+_MAX_MODEL_CHARS = 256
+_MAX_MODELS = 32
+_MAX_TOKENS = 100_000_000
+_MAX_RESULT_BYTES = 256 * 1024
+# A region code is letters, digits, and hyphens. It is only a query value on the
+# fixed grid host, so it cannot name a host or a path.
+_REGION_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?$")
+
+
+def _model_name(value: object) -> str:
+    if not isinstance(value, str) or value == "" or "\x00" in value:
+        raise ValueError("model name is not usable")
+    if len(value) > _MAX_MODEL_CHARS:
+        raise ValueError("model name is too long")
+    return value
+
+
+def _model_list(values: object) -> list[str]:
+    if not isinstance(values, list) or len(values) > _MAX_MODELS:
+        raise ValueError("model list is out of range")
+    return [_model_name(value) for value in values]
+
+
+def _token_count(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("token count must be a whole number")
+    if value < 0 or value > _MAX_TOKENS:
+        raise ValueError("token count is out of range")
+    return value
+
+
+def _region_code(value: object) -> str:
+    if not isinstance(value, str) or _REGION_RE.fullmatch(value) is None:
+        raise ValueError("region is not a region code")
+    return value
+
+
+def _optional_region(value: object) -> str | None:
+    if value is None or value == "":
+        value = os.environ.get("VETCH_REGION")
+    if value is None or value == "":
+        return None
+    return _region_code(value)
+
+
+def _region_list(values: object) -> list[str]:
+    if not isinstance(values, list) or not values or len(values) > _MAX_MODELS:
+        raise ValueError("region list is out of range")
+    return [_region_code(value) for value in values]
+
+
+def _estimate_shape(
+    model: object,
+    input_tokens: object,
+    output_tokens: object,
+    region: object,
+) -> tuple[str, int, int, str | None]:
+    return (
+        _model_name(model),
+        _token_count(input_tokens),
+        _token_count(output_tokens),
+        _optional_region(region),
+    )
+
+
+def _fit_result(result: dict[str, Any], tool: str) -> dict[str, Any]:
+    """Return ``result`` when it is finite JSON under the size cap."""
+    try:
+        encoded = json.dumps(result, allow_nan=False).encode()
+    except (TypeError, ValueError):
+        return {"error": "result is not a finite measurement", "tool": tool}
+    if len(encoded) <= _MAX_RESULT_BYTES:
+        return result
+    return {"error": "result is too large", "tool": tool}
+
 
 def _safe(fn: F) -> F:
     """Wrap a tool handler so exceptions become error dicts."""
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
         except Exception as exc:
-            return {"error": describe_error(exc), "tool": fn.__name__}
+            result = {"error": describe_error(exc), "tool": fn.__name__}
+        return _fit_result(result, fn.__name__)
     return wrapper  # type: ignore[return-value]
 
 
@@ -52,7 +130,9 @@ def vetch_estimate(
     wue_uncertainty_pct: float | None = None,
 ) -> dict[str, Any]:
     """Estimate energy, carbon, water, and cost for a single LLM inference call."""
-    region = region or os.environ.get("VETCH_REGION")
+    model, input_tokens, output_tokens, region = _estimate_shape(
+        model, input_tokens, output_tokens, region,
+    )
 
     # Energy
     energy_wh, tier, uncertainty_pct, source, basis, model_known = calculate_energy(
@@ -152,6 +232,10 @@ def vetch_compare(
     wue_uncertainty_pct: float | None = None,
 ) -> dict[str, Any]:
     """Compare energy, carbon, water, and cost across multiple models."""
+    models = _model_list(models)
+    input_tokens = _token_count(input_tokens)
+    output_tokens = _token_count(output_tokens)
+    region = _optional_region(region)
     results = []
     for m in models:
         est = vetch_estimate(
@@ -280,8 +364,7 @@ def _greenest(rows: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | 
 _STORED_WINDOW_HOURS = 24
 _NO_STORAGE_NOTE = (
     "This server runs in its own process and cannot see your application's calls. "
-    "Call vetch.configure_storage() in the application; this tool then reads "
-    "~/.vetch/usage.db."
+    "Call vetch.configure_storage() in the application so this tool can read them."
 )
 
 
@@ -362,6 +445,7 @@ def vetch_status() -> dict[str, Any]:
 @_safe
 def vetch_grid_intensity(region: str) -> dict[str, Any]:
     """Return grid carbon intensity for a region."""
+    region = _region_code(region)
     grid = get_carbon_intensity(region)
     return {
         "region": region,
@@ -373,6 +457,7 @@ def vetch_grid_intensity(region: str) -> dict[str, Any]:
 @_safe
 def vetch_cleanest_region(regions: list[str]) -> dict[str, Any]:
     """Find the cleanest (lowest carbon) region from a list of candidates."""
+    regions = _region_list(regions)
     cleanest, intensity = get_cleanest_region(regions)
     return {
         "cleanest_region": cleanest,
@@ -384,6 +469,7 @@ def vetch_cleanest_region(regions: list[str]) -> dict[str, Any]:
 @_safe
 def vetch_registry_lookup(model: str) -> dict[str, Any]:
     """Look up energy coefficients and pricing for a model."""
+    model = _model_name(model)
     _calc._load_registry()
 
     energy_data = (_calc._ENERGY or {}).get(model)

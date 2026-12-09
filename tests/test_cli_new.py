@@ -102,29 +102,10 @@ class TestDashboardCommand:
                 main()
 
 
-class TestRegistryFreezeCommand:
-    """Tests for vetch registry freeze command."""
-
-    def test_registry_freeze_calls_freeze(self) -> None:
-        """registry freeze calls freeze_registry."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output = Path(tmpdir) / "frozen.json"
-
-            with (
-                patch("sys.argv", ["vetch", "registry", "freeze", "--output", str(output)]),
-                patch(
-                    "vetch.registry.remote.freeze_registry", return_value=True
-                ) as mock_freeze,
-            ):
-                main()
-
-            mock_freeze.assert_called_once_with(str(output))
-
-    def test_registry_freeze_error_exits(self) -> None:
-        """registry freeze exits with error on failure."""
-        with (
-            patch("sys.argv", ["vetch", "registry", "freeze"]),
-            patch("vetch.registry.remote.freeze_registry", return_value=False),
-            pytest.raises(SystemExit),
-        ):
-            main()
+def test_registry_freeze_is_not_a_command() -> None:
+    """Prices ship with the release, so there is no freeze command."""
+    with (
+        patch("sys.argv", ["vetch", "registry", "freeze"]),
+        pytest.raises(SystemExit),
+    ):
+        main()

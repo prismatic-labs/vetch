@@ -150,7 +150,7 @@ src/vetch/
 │   ├── energy.json
 │   ├── pricing.json
 │   ├── aliases.json
-│   └── remote.py        # Dynamic registry fetching
+│   └── files.py         # Load registry files from VETCH_REGISTRY_PATH
 ├── sensing/             # Grid carbon and hardware sensing
 ├── budget.py            # Budget alerts
 ├── otel.py              # OpenTelemetry export

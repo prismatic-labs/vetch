@@ -8,6 +8,7 @@ This module handles:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -15,8 +16,12 @@ import queue
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import weakref
-from typing import TYPE_CHECKING
+from http.client import HTTPMessage
+from typing import IO, TYPE_CHECKING
 
 from vetch._security import describe_error
 
@@ -40,6 +45,87 @@ def _add_handler(handler: logging.Handler, formatter: logging.Formatter) -> None
     logger.addHandler(handler)
 
 
+def _is_loopback_host(host: str) -> bool:
+    """True for localhost and a loopback address. Other names stay remote."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    mapped = getattr(address, "ipv4_mapped", None)
+    if mapped is not None:
+        return bool(mapped.is_loopback)
+    return bool(address.is_loopback)
+
+
+def _require_remote_endpoint(url: str) -> str:
+    """Accept https, or http only when the host is loopback.
+
+    The error text names neither the URL nor any credential in it.
+    """
+    parts = urllib.parse.urlsplit(url.strip())
+    host = parts.hostname or ""
+    if parts.scheme == "https" and host:
+        return url.strip()
+    if parts.scheme == "http" and _is_loopback_host(host):
+        return url.strip()
+    raise ValueError("remote endpoint must be https")
+
+
+def _endpoint_label(url: str) -> str:
+    """Scheme and host only, so a log line has no user, password, path, or query."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{parts.port}" if parts.port is not None else ""
+    return f"{parts.scheme}://{host}{port}"
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect from an event endpoint.
+
+    urllib copies the request's headers, Authorization included, to the
+    redirect target, which may be another host, and turns a redirected POST
+    into a GET without its body. An ingest endpoint has no reason to
+    redirect, so a redirect is a failed delivery, never a second request.
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raise ValueError(f"event endpoint answered with a redirect ({code}); refused")
+
+
+def _open_endpoint(request: urllib.request.Request, timeout: float) -> None:
+    """POST ``request``. A redirect is refused (see :class:`_RefuseRedirects`)."""
+    opener = urllib.request.build_opener(_RefuseRedirects)
+    with opener.open(request, timeout=timeout):
+        return
+
+
+def _attach_http_handler(url: str, api_key: str | None, formatter: logging.Formatter) -> None:
+    """Install an HTTP handler, or leave HTTP emission off when the URL is refused."""
+    try:
+        handler = HttpHandler(url, api_key=api_key)
+    except ValueError:
+        sys.stderr.write(
+            "Vetch WARNING: a remote endpoint must use https. HTTP emission is off.\n"
+        )
+        return
+    for existing in logger.handlers[:]:
+        if isinstance(existing, HttpHandler) and existing.url == handler.url:
+            logger.removeHandler(existing)
+    _add_handler(handler, formatter)
+
+
 def _configure_logging() -> None:
     """Configure logging based on VETCH_OUTPUT / VETCH_ENDPOINT env vars.
 
@@ -48,7 +134,7 @@ def _configure_logging() -> None:
     Environment variables:
         VETCH_OUTPUT: 'stderr', 'none', 'logging' (the application's own
             logging setup), or a file path (default: 'none')
-        VETCH_ENDPOINT: HTTP/HTTPS URL to POST events to (takes precedence over
+        VETCH_ENDPOINT: https URL to POST events to (takes precedence over
             VETCH_OUTPUT=https://... and does not require VETCH_ENABLE_REMOTE)
         VETCH_API_KEY: Optional Bearer token for VETCH_ENDPOINT authentication
     """
@@ -56,16 +142,11 @@ def _configure_logging() -> None:
         def format(self, record: logging.LogRecord) -> str:
             return record.getMessage()
 
-    # VETCH_ENDPOINT is first-class: wire it up unconditionally if set
+    # VETCH_ENDPOINT is first-class: wire it up unconditionally if set.
+    # http is accepted only for a loopback host; a remote endpoint must be https.
     endpoint = os.environ.get("VETCH_ENDPOINT", "").strip()
     if endpoint:
-        api_key = os.environ.get("VETCH_API_KEY") or None
-        # Remove any previously added HttpHandler for this endpoint to avoid duplication
-        for h in logger.handlers[:]:
-            if isinstance(h, HttpHandler) and h.url == endpoint:
-                logger.removeHandler(h)
-        handler: logging.Handler = HttpHandler(endpoint, api_key=api_key)
-        _add_handler(handler, JsonFormatter())
+        _attach_http_handler(endpoint, os.environ.get("VETCH_API_KEY") or None, JsonFormatter())
 
     # VETCH_OUTPUT handles local / legacy targets
     target = os.environ.get("VETCH_OUTPUT", "none")
@@ -84,14 +165,13 @@ def _configure_logging() -> None:
             logger.removeHandler(h)
 
     if target == "stderr":
-        handler = logging.StreamHandler(sys.stderr)
+        handler: logging.Handler = logging.StreamHandler(sys.stderr)
         _add_handler(handler, JsonFormatter())
     elif target.startswith(("http://", "https://")):
         # Legacy: VETCH_OUTPUT=https://... still works but requires VETCH_ENABLE_REMOTE
         # Prefer VETCH_ENDPOINT for new setups (no flag required)
         if os.environ.get("VETCH_ENABLE_REMOTE") == "true":
-            handler = HttpHandler(target)
-            _add_handler(handler, JsonFormatter())
+            _attach_http_handler(target, None, JsonFormatter())
         else:
             sys.stderr.write(
                 "Vetch INFO: Use VETCH_ENDPOINT instead of VETCH_OUTPUT for HTTP emission "
@@ -165,7 +245,7 @@ class HttpHandler(logging.Handler):
 
     def __init__(self, url: str, api_key: str | None = None) -> None:
         super().__init__()
-        self.url = url
+        self.url = _require_remote_endpoint(url)
         self._api_key = api_key
         self._timeout = 0.5  # Tight timeout to avoid blocking
         self._last_error_log: float = 0.0  # For rate-limited error logging
@@ -194,8 +274,6 @@ class HttpHandler(logging.Handler):
 
     def _worker(self, work: queue.Queue[tuple[str, bytes] | None]) -> None:
         """Background worker that sends HTTP requests until it gets ``None``."""
-        import urllib.request
-
         while True:
             item = work.get()
             if item is None:
@@ -206,22 +284,26 @@ class HttpHandler(logging.Handler):
                 headers: dict[str, str] = {"Content-Type": "application/json"}
                 if self._api_key:
                     headers["Authorization"] = f"Bearer {self._api_key}"
-
-                req = urllib.request.Request(
+                request = urllib.request.Request(
                     url,
                     data=payload,
                     headers=headers,
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=self._timeout):
-                    pass
-            except Exception as e:
-                # Rate-limited warning: log at most once per minute
+                _open_endpoint(request, self._timeout)
+            except Exception as exc:
+                # Rate-limited warning: log at most once per minute.
+                # Our own ValueError keeps its text. Any other error is the class name.
                 now = time.monotonic()
                 if now - self._last_error_log >= self._error_log_interval:
                     self._last_error_log = now
+                    if isinstance(exc, ValueError):
+                        detail = describe_error(exc)
+                    else:
+                        detail = type(exc).__name__
+                    destination = _endpoint_label(url)
                     sys.stderr.write(
-                        f"Vetch WARNING: Failed to POST event to {url}: {describe_error(e)}. "
+                        f"Vetch WARNING: Failed to POST event to {destination}: {detail}. "
                         "Events may be dropped. Check VETCH_ENDPOINT and network access.\n"
                     )
             finally:
@@ -258,8 +340,10 @@ class HttpHandler(logging.Handler):
         self.flush()
         left = self._queue.unfinished_tasks
         if left and self._worker_thread is not None:
+            destination = _endpoint_label(self.url)
             sys.stderr.write(
-                f"Vetch WARNING: {left} event(s) were not sent to {self.url} before exit.\n"
+                "Vetch WARNING: "
+                f"{left} event(s) were not sent to {destination} before exit.\n"
             )
         try:
             self._queue.put_nowait(None)
@@ -292,7 +376,7 @@ def configure_http_endpoint(url: str, api_key: str | None = None) -> None:
     VETCH_API_KEY environment variables.
 
     Args:
-        url: HTTP or HTTPS endpoint URL to POST events to.
+        url: https URL to POST events to. http is accepted only for a loopback host.
              Example: "https://analytics.internal.corp/vetch/ingest"
         api_key: Optional API key sent as ``Authorization: Bearer {key}``.
                  Leave None for endpoints that don't require authentication
@@ -315,12 +399,13 @@ def configure_http_endpoint(url: str, api_key: str | None = None) -> None:
         def format(self, record: logging.LogRecord) -> str:
             return record.getMessage()
 
-    # Remove any existing HttpHandler for this URL to avoid duplication
-    for h in logger.handlers[:]:
-        if isinstance(h, HttpHandler) and h.url == url:
-            logger.removeHandler(h)
+    # A refused URL raises, so the caller sees it. Env setup warns instead.
+    endpoint = _require_remote_endpoint(url)
+    for existing in logger.handlers[:]:
+        if isinstance(existing, HttpHandler) and existing.url == endpoint:
+            logger.removeHandler(existing)
 
-    handler: logging.Handler = HttpHandler(url, api_key=api_key)
+    handler = HttpHandler(endpoint, api_key=api_key)
     handler.setFormatter(JsonFormatter())
     logger.addHandler(handler)
 

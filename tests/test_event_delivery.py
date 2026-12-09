@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import uuid
@@ -24,6 +25,7 @@ from typing import Any
 import pytest
 
 import vetch
+from tests.minimal_env import minimal_env
 from vetch import storage
 from vetch.context import get_active_context
 from vetch.emitter import BufferedEmitter, set_test_emitter
@@ -80,21 +82,21 @@ def collector() -> Iterator[Collector]:
 def run(code: str, **env: str) -> subprocess.CompletedProcess[str]:
     # The child is a user's program, not this CI job: in CI, Vetch prints a summary
     # at exit, which would mix with the output the tests read.
-    environment = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith("VETCH_") and k not in ("CI", "GITHUB_ACTIONS")
-    }
-    environment.update(PYTHONPATH=str(SRC), **env)
     # macOS refuses some forks of a process that has run threads; Linux does not.
-    environment["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
-    done = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(code)],
-        env=environment,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    with tempfile.TemporaryDirectory() as home:
+        environment = minimal_env(
+            home,
+            PYTHONPATH=str(SRC),
+            OBJC_DISABLE_INITIALIZE_FORK_SAFETY="YES",
+            **env,
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", textwrap.dedent(code)],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
     assert done.returncode == 0, done.stderr
     return done
 

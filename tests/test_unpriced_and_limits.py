@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 import pytest
@@ -240,7 +241,6 @@ def test_low_visible_output_with_reasoning_is_not_a_stall_or_rag_pattern() -> No
 
 
 def test_the_suite_does_not_use_the_real_home_folder() -> None:
-    from vetch.registry.remote import get_vetch_home
-
-    assert "vetch-tests-" in str(get_vetch_home())
+    assert "vetch-tests-" in os.environ["HOME"]
+    assert "vetch-tests-" in os.environ.get("VETCH_HOME", "")
     assert "vetch-tests-" in str(DEFAULT_DB_PATH)

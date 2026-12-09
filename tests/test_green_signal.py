@@ -146,16 +146,12 @@ class TestConfigureHttpEndpoint:
 
         captured_requests = []
 
-        def mock_urlopen(req: object, timeout: float = 0.5) -> object:
+        def fake_open(req: object, timeout: float = 0.5) -> None:
             captured_requests.append(req)
-            mock_ctx = Mock()
-            mock_ctx.__enter__ = Mock(return_value=mock_ctx)
-            mock_ctx.__exit__ = Mock(return_value=False)
-            return mock_ctx
 
         handler = HttpHandler("https://example.com/events", api_key="my-token")
 
-        with patch("urllib.request.urlopen", side_effect=mock_urlopen):
+        with patch("vetch.emitter._open_endpoint", side_effect=fake_open):
             import logging
             record = logging.LogRecord(
                 name="test", level=logging.INFO,
@@ -163,15 +159,13 @@ class TestConfigureHttpEndpoint:
                 msg='{"test": true}', args=(), exc_info=None,
             )
             handler.emit(record)
-            # Allow background worker to process
-            import time
-            time.sleep(0.1)
+            handler._queue.join()
 
         handler.close()
 
-        if captured_requests:
-            req = captured_requests[0]
-            assert req.get_header("Authorization") == "Bearer my-token"
+        assert captured_requests
+        req = captured_requests[0]
+        assert req.get_header("Authorization") == "Bearer my-token"
 
     def test_http_handler_no_auth_header_without_key(self) -> None:
         """HttpHandler omits Authorization header when no api_key is set."""

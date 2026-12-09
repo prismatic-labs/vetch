@@ -26,6 +26,8 @@ from typing import Any
 
 import pytest
 
+from tests.minimal_env import minimal_env
+
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = sorted([*ROOT.glob("README.md"), *ROOT.glob("QUICKSTART*.md"), *ROOT.glob("docs/*.md")])
 
@@ -108,13 +110,8 @@ class User:
     def _run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
         # A user's program, not this CI job: in CI, Vetch prints a summary at exit,
         # which would mix with the output the tests read.
-        env = {
-            k: v
-            for k, v in os.environ.items()
-            if not k.startswith("VETCH_") and k not in ("CI", "GITHUB_ACTIONS")
-        }
-        env.update(
-            HOME=str(self.home),
+        env = minimal_env(
+            self.home,
             VETCH_OUTPUT=str(self.events_file),
             PYTHONPATH=os.pathsep.join([str(self.packages), str(ROOT / "src")]),
             OPENAI_API_KEY="test",
@@ -122,6 +119,11 @@ class User:
             ANTHROPIC_API_KEY="test",
             ANTHROPIC_BASE_URL=self.provider.url,
         )
+        # The events file lives in the test's temp directory. Vetch writes a file
+        # path only when it is under that directory, the working directory, or ~/.vetch.
+        for key in ("TMPDIR", "TEMP", "TMP"):
+            if value := os.environ.get(key):
+                env[key] = value
         return subprocess.run(
             [sys.executable, *args], env=env, capture_output=True, text=True, timeout=60
         )

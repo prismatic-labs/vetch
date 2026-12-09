@@ -11,10 +11,12 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
+from tests.minimal_env import minimal_env
 from vetch.capabilities import (
     extract_openai_tools_invoked,
     extract_openai_tools_offered,
@@ -109,12 +111,14 @@ def _run_ts_offered(tools):
     const names = (ev.tools_offered || []).map(r => r.name);
     console.log(JSON.stringify(names));
     """
-    out = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    with tempfile.TemporaryDirectory() as home:
+        out = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            env=minimal_env(home),
+        )
     if out.returncode != 0:
         raise RuntimeError(out.stderr.strip()[:400])
     return json.loads(out.stdout.strip().splitlines()[-1])

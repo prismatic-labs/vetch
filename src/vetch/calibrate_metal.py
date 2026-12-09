@@ -21,6 +21,7 @@ Usage (Python API):
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import math
 import os
@@ -95,6 +96,7 @@ WIKIMEDIA_IMAGES: list[dict[str, str]] = [
         "description": "Mona Lisa — portrait painting, fine detail",
         "license": "Public Domain",
         "source": "https://commons.wikimedia.org/wiki/File:Mona_Lisa,_by_Leonardo_da_Vinci,_from_C2RMF_retouched.jpg",
+        "sha256": "12f3a161df70534079eb582149d17862f83b86987232d9c944e81123499e4389",
     },
     {
         "name": "great_wave.jpg",
@@ -102,6 +104,7 @@ WIKIMEDIA_IMAGES: list[dict[str, str]] = [
         "description": "The Great Wave off Kanagawa — woodblock print, high contrast",
         "license": "Public Domain",
         "source": "https://commons.wikimedia.org/wiki/File:Great_Wave_off_Kanagawa2.jpg",
+        "sha256": "447b47fc623f802ca59f92911ce637109f10962672713e0ac8d1e94e5622dcc4",
     },
     {
         "name": "earthrise.jpg",
@@ -109,6 +112,7 @@ WIKIMEDIA_IMAGES: list[dict[str, str]] = [
         "description": "Earthrise (Apollo 8) — landscape with Earth against black space",
         "license": "Public Domain (NASA)",
         "source": "https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg",
+        "sha256": "f66ec87db4b8b5c0a082d31ca4c5400cd838a930ccca000ff766cf3ff8d3e77d",
     },
     {
         "name": "sunflower.jpg",
@@ -116,6 +120,7 @@ WIKIMEDIA_IMAGES: list[dict[str, str]] = [
         "description": "Sunflower macro — close-up natural detail",
         "license": "Public Domain",
         "source": "https://commons.wikimedia.org/wiki/File:Sunflower_from_Silesia2.jpg",
+        "sha256": "796982deffb19764ee77c5fdc53e6825b0c280a6af09244b525b7c597ffc8630",
     },
     {
         "name": "milky_way.jpg",
@@ -123,6 +128,7 @@ WIKIMEDIA_IMAGES: list[dict[str, str]] = [
         "description": "Milky Way night sky — low-light, stars",
         "license": "CC0",
         "source": "https://commons.wikimedia.org/wiki/File:Milky_Way_Night_Sky_Black_Rock_Desert_Nevada.jpg",
+        "sha256": "26ccae0913e4596a82e7501d197c682f4e2e964be30dcba5e73fd5af100c88ab",
     },
     {
         "name": "colosseum.jpg",
@@ -130,6 +136,7 @@ WIKIMEDIA_IMAGES: list[dict[str, str]] = [
         "description": "Colosseum — architecture, stone texture",
         "license": "CC BY-SA 3.0",
         "source": "https://commons.wikimedia.org/wiki/File:Colosseum_in_Rome,_Italy_-_April_2007.jpg",
+        "sha256": "e81b32c316c5a1ba6551e42db31bf6894438887dd07aaeb30dbd00f5b7e7e5b4",
     },
     {
         "name": "periodic_table.png",
@@ -137,13 +144,15 @@ WIKIMEDIA_IMAGES: list[dict[str, str]] = [
         "description": "Periodic table — text-dense structured diagram",
         "license": "Public Domain",
         "source": "https://commons.wikimedia.org/wiki/File:Simple_Periodic_Table_Chart-en.svg",
+        "sha256": "6232c508859785e0db20358fbb5da68df4e1d7c4cfc1a86d5556f75c2f21c2ca",
     },
     {
-        "name": "mandrill.png",
-        "file": "Mandrill_Zoo_of_Atlanta.jpg",
-        "description": "Mandrill portrait — vivid colours, facial detail",
-        "license": "CC BY 2.0",
-        "source": "https://commons.wikimedia.org/wiki/File:Mandrill_Zoo_of_Atlanta.jpg",
+        "name": "mandrill.jpg",
+        "file": "Mandril.jpg",
+        "description": "Mandrill portrait, vivid colours, facial detail",
+        "license": "CC BY 2.5",
+        "source": "https://commons.wikimedia.org/wiki/File:Mandril.jpg",
+        "sha256": "1bf2823bd89426f1ae8849bf54ec712e9c3f7e325f9436f233f69c5fdb67f9b9",
     },
 ]
 
@@ -158,6 +167,34 @@ def wikimedia_image_url(file_encoded: str, width: int = CALIBRATION_IMAGE_SIZE_P
     )
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 16), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _image_pin_ok(path: Path, pin: str) -> bool:
+    """True when the file is present and its sha256 is the pin for that image."""
+    return len(pin) == 64 and path.is_file() and _sha256_file(path) == pin
+
+
+def _download_pinned_image(dest: Path, url: str, pin: str) -> str | None:
+    """Download one image. Return None when it matches the pin, else a reason."""
+    result = subprocess.run(
+        ["curl", "-fsSL", "-o", str(dest), "-L", url],
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        dest.unlink(missing_ok=True)
+        return f"curl exit {result.returncode}"
+    if not _image_pin_ok(dest, pin):
+        dest.unlink(missing_ok=True)
+        return "sha256 does not match the pin"
+    return None
+
+
 def download_calibration_images(
     target_dir: Path = CALIB_IMAGES_DIR,
     *,
@@ -165,7 +202,7 @@ def download_calibration_images(
 ) -> None:
     """Download the Wikimedia standard image set using curl.
 
-    Safe to run multiple times — skips files that already exist.
+    A file that is already present is kept only when its sha256 matches the pin.
     Does NOT need sudo; run this before calibrating.
     """
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -173,26 +210,24 @@ def download_calibration_images(
     print(f"Downloading {total} standard calibration images to {target_dir}")
     for i, img in enumerate(WIKIMEDIA_IMAGES, 1):
         dest = target_dir / img["name"]
-        if dest.exists():
-            print(f"  [{i}/{total}] {img['name']} — already present, skipping")
+        pin = img.get("sha256", "")
+        if dest.exists() and not _image_pin_ok(dest, pin):
+            dest.unlink()
+        if _image_pin_ok(dest, pin):
+            print(f"  [{i}/{total}] {img['name']} already present, skipping")
             continue
-        url = wikimedia_image_url(img["file"])
         print(f"  [{i}/{total}] {img['name']} ({img['description']})...")
-        result = subprocess.run(
-            ["curl", "-fsSL", "-o", str(dest), "-L", url],
-            capture_output=True,
-        )
-        if result.returncode != 0:
-            msg = (
-                f"    WARNING: download failed (curl exit {result.returncode}). "
-                f"Skipping — will use synthetic image for this slot."
-            )
-            print(msg)
-            if strict:
-                raise RuntimeError(f"Failed to download {img['name']} (strict mode)")
-        else:
+        reason = _download_pinned_image(dest, wikimedia_image_url(img["file"]), pin)
+        if reason is None:
             size_kb = dest.stat().st_size // 1024
             print(f"    {size_kb} KB")
+            continue
+        print(
+            f"    WARNING: {img['name']} was not kept ({reason}). "
+            "A synthetic image will fill this slot."
+        )
+        if strict:
+            raise RuntimeError(f"Failed to download {img['name']} (strict mode)")
     downloaded = sum(1 for img in WIKIMEDIA_IMAGES if (target_dir / img["name"]).exists())
     print(f"\n{downloaded}/{total} images ready in {target_dir}")
     if strict and downloaded < total:
@@ -205,16 +240,17 @@ def download_calibration_images(
 def _load_image_set(target_dir: Path = CALIB_IMAGES_DIR) -> tuple[list[str], str]:
     """Return (list_of_base64_strings, image_set_name).
 
-    Uses Wikimedia images where downloaded; fills any gaps with synthetic
-    noise so the pool always has exactly len(WIKIMEDIA_IMAGES) entries.
-    Falls back entirely to synthetic if nothing has been downloaded.
+    Uses a downloaded file only when its sha256 matches the pin. Gaps are
+    filled with synthetic noise so the pool always has exactly
+    len(WIKIMEDIA_IMAGES) entries. Falls back entirely to synthetic if
+    nothing has been downloaded.
     """
     images_b64: list[str] = []
     missing: list[str] = []
 
     for i, img in enumerate(WIKIMEDIA_IMAGES):
         path = target_dir / img["name"]
-        if path.exists():
+        if _image_pin_ok(path, img.get("sha256", "")):
             images_b64.append(base64.b64encode(path.read_bytes()).decode())
         else:
             images_b64.append(_unique_image_b64(seed=1000 + i))

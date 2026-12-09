@@ -90,14 +90,15 @@ These modules read events, or the counters folded from events, and raise a flag 
 | `src/vetch/config.py` | Process-wide settings, including the stall action and the advisory thresholds. |
 | `src/vetch/data/__init__.py` | Marks the bundled data directory. |
 | `src/vetch/exceptions.py` | Error types. `StallDetected` lives here; intervention is what raises it. |
-| `src/vetch/health.py` | Reports whether the registry, the exporter, and the counters are up. |
+| `src/vetch/health.py` | Reports whether the exporter and the counters are up. |
 | `src/vetch/mcp/__init__.py` | Marks the MCP package. |
 | `src/vetch/mcp/__main__.py` | Starts the MCP server. |
 | `src/vetch/mcp/resources.py` | Serves registry and version data over MCP. |
 | `src/vetch/mcp/server.py` | Speaks MCP and dispatches to the tools. |
 | `src/vetch/mcp/tools.py` | Answers MCP questions from stats, budgets, and the calculator. |
 | `src/vetch/registry/__init__.py` | Marks the energy, price, and alias data. |
-| `src/vetch/registry/remote.py` | Fetches a newer copy of that data. |
+| `src/vetch/registry/document.py` | Checks an energy, price, or alias document before it is used. |
+| `src/vetch/registry/files.py` | Loads those files from a directory you name with `VETCH_REGISTRY_PATH`. |
 | `src/vetch/schema.py` | The event shape. Measurement fills it and diagnosis reads it. |
 | `src/vetch/storage.py` | Stores events and intervention rows for the other layers to read back. |
 | `src/vetch/tools/__init__.py` | Package marker. The two tools under it are classified on their own. |

@@ -8,13 +8,14 @@ interpreter and look at sys.modules.
 from __future__ import annotations
 
 import ast
-import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 import pytest
+
+from tests.minimal_env import minimal_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -228,9 +229,7 @@ def test_imports_outside_the_rule_are_the_allowlist() -> None:
 def _roots_after(statement: str, roots: tuple[str, ...]) -> set[str]:
     script = f"import sys\n{statement}\nprint('\\n'.join(sorted(sys.modules)))\n"
     with tempfile.TemporaryDirectory() as home:
-        env = os.environ.copy()
-        env["HOME"] = home
-        env["VETCH_HOME"] = home
+        env = minimal_env(home, VETCH_HOME=home, PYTHONPATH=str(SRC))
         result = subprocess.run(
             [sys.executable, "-c", script],
             check=False,

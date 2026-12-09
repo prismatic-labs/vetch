@@ -10,9 +10,11 @@ Supports:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
+import os
 import time
 import warnings
 from collections.abc import Callable
@@ -20,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from vetch._security import describe_error
+from vetch._security import _ensure_owner_dir, _restrict_owner_only, describe_error
 
 logger = logging.getLogger(__name__)
 
@@ -374,30 +376,54 @@ def calibrate_model(
         return res
 
 
-def _safe_filename_part(value: str) -> str:
-    """Filesystem-safe token for calibration filenames.
+# Two parts, a separator, and ".json" stay inside one directory entry (NAME_MAX 255).
+_MAX_FILENAME_PART = 80
 
-    Ollama tags (``:``) and namespaced models (``org/model``) must be neutralized
-    or the write would target a nonexistent subdirectory. We also neutralize path
-    separators and parent refs (``..``, ``\\``) so a hostile provider/model label
-    cannot escape ``~/.vetch/calibrations/``.
+
+def _safe_filename_part(value: str) -> str:
+    """One path component for a calibration filename.
+
+    Ollama tags (``:``) and namespaced models (``org/model``) stay one component.
+    Parent refs (``..``), absolute paths, and NUL do too. A long component is
+    shortened so the filename fits in the directory.
     """
-    safe = value.replace("\\", "/")
-    safe = safe.replace("..", "_").replace("/", "_").replace(":", "_")
-    return safe.strip("._-") or "unknown"
+    safe = value.replace("\x00", "").replace("\\", "/")
+    while ".." in safe:
+        safe = safe.replace("..", "_")
+    safe = safe.replace("/", "_").replace(":", "_")
+    safe = safe.strip("._-") or "unknown"
+    if len(safe) <= _MAX_FILENAME_PART:
+        return safe
+    digest = hashlib.sha256(safe.encode()).hexdigest()[:8]
+    head = safe[: _MAX_FILENAME_PART - 9].rstrip("._-") or "unknown"
+    return f"{head}-{digest}"
 
 
 # Back-compat alias.
 _safe_model_filename = _safe_filename_part
 
 
+def _calibration_json_path(provider: str, model: str) -> Path:
+    """Path of a legacy calibration file inside ``CALIBRATION_DIR``."""
+    name = f"{_safe_filename_part(provider)}_{_safe_filename_part(model)}.json"
+    path = CALIBRATION_DIR / name
+    if path.parent != CALIBRATION_DIR or path.name != name:
+        raise ValueError("calibration file is outside its directory")
+    return path
+
+
+def _write_owner_text(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` at mode 0600."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    with os.fdopen(os.open(os.fspath(path), flags, 0o600), "w") as handle:
+        handle.write(text)
+    _restrict_owner_only(path, 0o600)
+
+
 def save_calibration(res: CalibrationResult) -> None:
     """Save a CalibrationResult to ~/.vetch/calibrations/."""
-    CALIBRATION_DIR.mkdir(parents=True, exist_ok=True)
-    path = (
-        CALIBRATION_DIR
-        / f"{_safe_filename_part(res.provider)}_{_safe_filename_part(res.model)}.json"
-    )
+    _ensure_owner_dir(CALIBRATION_DIR)
+    path = _calibration_json_path(res.provider, res.model)
 
     hw_label = res.gpu_name or "hardware"
     data: dict[str, Any] = {
@@ -418,7 +444,7 @@ def save_calibration(res: CalibrationResult) -> None:
     if res.gpu_name is not None:
         data["gpu_name"] = res.gpu_name
 
-    path.write_text(json.dumps(data, indent=2))
+    _write_owner_text(path, json.dumps(data, indent=2))
 
     # Invalidate calculation.py's in-process cache so the next inference call
     # picks up the new calibration without requiring a process restart.
@@ -456,7 +482,7 @@ def calibration_model_variants(model: str) -> list[str]:
 
 
 def _load_calibration_file(provider: str, model: str) -> CalibrationResult | None:
-    path = CALIBRATION_DIR / f"{provider}_{_safe_model_filename(model)}.json"
+    path = _calibration_json_path(provider, model)
     if not path.exists():
         return None
     try:

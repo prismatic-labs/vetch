@@ -15,9 +15,12 @@ import json
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
+
+from tests.minimal_env import minimal_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PY_SRC = REPO_ROOT / "src" / "vetch"
@@ -110,13 +113,15 @@ def test_calculator_module_loads_and_computes_in_node() -> None:
         "const water = calc.calculateWater(energy.energyWh, 'llama-3.1-70b', 'aws', 'us-east-1');\n"
         "console.log(JSON.stringify({ count: models.length, energyWh: energy.energyWh, water }));\n"
     )
-    result = subprocess.run(
-        [node, "--input-type=module", "-e", runner],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=str(REPO_ROOT),
-    )
+    with tempfile.TemporaryDirectory() as home:
+        result = subprocess.run(
+            [node, "--input-type=module", "-e", runner],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=str(REPO_ROOT),
+            env=minimal_env(home),
+        )
     assert result.returncode == 0, f"Node import failed:\n{result.stderr}"
     payload = json.loads(result.stdout.strip())
     py_energy = json.loads((PY_SRC / "registry/energy.json").read_text(encoding="utf-8"))

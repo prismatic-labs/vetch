@@ -8,9 +8,13 @@ IMPORTANT: This is an internal module. Do not import directly in user code.
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # Patterns for common secrets
 _SECRET_PATTERNS = [
@@ -227,6 +231,8 @@ _HOST_EXCEPTION_ROOTS = frozenset(
         "langsmith",
         "llama_index",
         "azure",
+        "pydantic",
+        "pydantic_core",
     }
 )
 
@@ -246,6 +252,43 @@ def describe_error(exc: BaseException | str, *, host: bool = False, max_length: 
     if isinstance(exc, BaseException) and (host or _raised_by_host(exc)):
         return type(exc).__name__
     return sanitize_exception_message(str(exc), max_length=max_length)
+
+
+def _restrict_owner_only(path: Path, mode: int) -> None:
+    """Set ``mode`` on ``path``. A symlink is left unchanged and a failure is logged."""
+    try:
+        if path.is_symlink():
+            logger.warning("Could not set permissions on %s: symlink", path)
+            return
+        os.chmod(path, mode)
+    except OSError as exc:
+        logger.warning("Could not set permissions on %s: %s", path, describe_error(exc))
+
+
+def _ensure_owner_dir(directory: Path) -> None:
+    """Create ``directory`` at mode 0700, including missing parents.
+
+    An existing directory is tightened to 0700. ``mkdir`` applies the process
+    umask, so the mode is set again after the directory exists.
+    """
+    missing: list[Path] = []
+    current = directory
+    while not current.exists():
+        missing.append(current)
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    for path in reversed(missing):
+        try:
+            path.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        _restrict_owner_only(path, 0o700)
+    if directory.exists() and not directory.is_dir():
+        raise NotADirectoryError(os.fspath(directory))
+    if directory.is_dir():
+        _restrict_owner_only(directory, 0o700)
 
 
 def get_safe_exception_context(e: Exception, max_message_length: int = 200) -> dict[str, Any]:

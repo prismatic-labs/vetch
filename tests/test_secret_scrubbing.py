@@ -121,6 +121,14 @@ def test_host_call_error_is_the_class_name() -> None:
     message = "prompt-vetchcanary7f3a sk-abc123def456xyz"
     assert describe_error(RuntimeError(message), host=True) == "RuntimeError"
     assert describe_error(APIError("prompt text")) == "APIError"
+
+    class ValidationError(Exception):
+        pass
+
+    ValidationError.__module__ = "pydantic"
+    assert describe_error(ValidationError("sent value was hello")) == "ValidationError"
+    ValidationError.__module__ = "pydantic_core._pydantic_core"
+    assert describe_error(ValidationError("sent value was hello")) == "ValidationError"
     own = describe_error(ValueError("bad key sk-abc123def456xyz"))
     assert "sk-abc123def456xyz" not in own
     assert "bad key" in own
