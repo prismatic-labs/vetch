@@ -119,6 +119,7 @@ type PricingEntry = {
   tier_multiplier_output?: number;
   cache_read_discount?: number;
   cache_creation_premium?: number;
+  price_modes?: Record<string, number>;
   price_periods?: PricePeriod[];
   cost_scope?: string;
   unlisted_since?: string;
@@ -146,6 +147,9 @@ const ENERGY = energyJson as EnergyRegistry;
 const PRICING = Object.fromEntries(
   Object.entries(pricingJson as Record<string, unknown>).filter(([key]) => !key.startsWith("_")),
 ) as PricingRegistry;
+const TOOL_FEES = (
+  (pricingJson as Record<string, unknown>)._tool_fees ?? {}
+) as Record<string, { web_search_per_1k?: number }>;
 const ALIASES = aliasesJson as AliasRegistry;
 const WUE_REGISTRY_WARNINGS: string[] = [];
 const WUE = Object.fromEntries(
@@ -233,11 +237,28 @@ export interface EnergyOverride {
   intercept_wh?: number | null;
 }
 
+export interface PriceMode {
+  service_tier?: string | null;
+  speed?: string | null;
+  inference_geo?: string | null;
+  web_search_requests?: number | null;
+}
+
+export interface PriceModeAdjustment {
+  factor: number | null;
+  labels: string[];
+  warnings: string[];
+  toolFees: number;
+}
+
 interface EnrichOptions {
   provider: string;
   region?: string | null;
   gridIntensityGco2eKwh?: number;
   priceMultiplier?: number;
+  priceMode?: PriceMode | null;
+  /** True when the provider explicitly reported reasoning tokens (even if 0). */
+  reasoningTokensReported?: boolean;
   energyOverride?: EnergyOverride | null;
   wueOverride?: number | null;
   wueBoundary?: string | null;
@@ -306,6 +327,17 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
   const inputTokens = clampInt(text.input_tokens);
   const visibleOutputTokens = clampInt(text.output_tokens);
   const reasoningOutputTokens = clampInt(usage?.reasoning?.output_tokens);
+  const reasoningReported =
+    options.reasoningTokensReported ?? (usage?.reasoning !== null && usage?.reasoning !== undefined);
+  if (isReasoningComputeModel(event.model) && !reasoningReported) {
+    const warning =
+      "Reasoning-capable model did not expose reasoning/thinking tokens. "
+      + "Vetch records request latency, but energy remains visible-token "
+      + "based until a calibrated time-power profile is available.";
+    if (!event.vetch_warnings.includes(warning)) {
+      event.vetch_warnings.push(warning);
+    }
+  }
   const energyOutputTokens = visibleOutputTokens + reasoningOutputTokens;
   const cacheReadTokens = clampInt(event.cache_read_tokens);
   const cacheCreationTokens = clampInt(event.cache_creation_tokens);
@@ -393,12 +425,34 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
   const grid: GridIntensity = options.gridIntensityGco2eKwh !== undefined
     ? { intensity: options.gridIntensityGco2eKwh, signalQuality: "live", timestamp: null }
     : getCarbonIntensity(options.region ?? event.region);
+  const gridProblem = gridIntensityProblem(grid.intensity);
+  let effectiveGridIntensity = grid.intensity;
   event.signal_quality = grid.signalQuality;
   event.grid_intensity_gco2e_kwh = grid.intensity;
+  if (gridProblem === "invalid") {
+    const warning =
+      `Grid intensity ${formatGridValueForWarning(grid.intensity)} is not a usable number, `
+      + "so this call's carbon is unknown.";
+    if (!event.vetch_warnings.includes(warning)) {
+      event.vetch_warnings.push(warning);
+    }
+    event.signal_quality = "unknown";
+    event.grid_intensity_gco2e_kwh = null;
+  } else if (gridProblem === "capped") {
+    const warning =
+      `Grid intensity ${grid.intensity} gCO2e/kWh is above the `
+      + `${MAX_GRID_INTENSITY_GCO2E_KWH} ceiling, so carbon uses `
+      + `${MAX_GRID_INTENSITY_GCO2E_KWH}. The reading is probably faulty.`;
+    if (!event.vetch_warnings.includes(warning)) {
+      event.vetch_warnings.push(warning);
+    }
+    effectiveGridIntensity = MAX_GRID_INTENSITY_GCO2E_KWH;
+    event.grid_intensity_gco2e_kwh = MAX_GRID_INTENSITY_GCO2E_KWH;
+  }
   event.grid_intensity_timestamp = grid.timestamp;
   event.grid_intensity_time_of_day = false;
 
-  const carbon = calculateCarbon(energy.energyWh, grid.intensity, event.model, options.provider);
+  const carbon = calculateCarbon(energy.energyWh, effectiveGridIntensity, event.model, options.provider);
   event.estimated_carbon_g = carbon.carbonG;
   event.pue = carbon.pue;
   event.pue_tier = carbon.pueTier;
@@ -483,7 +537,7 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
   if (baselineEnergy !== null && event.estimated_carbon_g !== null) {
     const baselineCarbon = calculateCarbon(
       baselineEnergy,
-      grid.intensity,
+      effectiveGridIntensity,
       event.model,
       options.provider,
     ).carbonG;
@@ -492,13 +546,15 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
     }
   }
 
+  // One moment for every price lookup in this call (see effectivePrice).
+  const pricedAt = new Date();
   if (SELF_HOSTED_PROVIDERS.has(options.provider)) {
     // Self-hosted: no per-token API charge (you pay hardware, captured as energy).
     event.estimated_cost_usd = 0;
     event.estimated_cost_input_usd = 0;
     event.estimated_cost_output_usd = 0;
-    event.estimated_cost_cache_write_usd = 0;
-    event.estimated_cost_cache_read_usd = 0;
+    event.estimated_cost_cache_write_usd = null;
+    event.estimated_cost_cache_read_usd = null;
     event.billing_tier = "self-hosted";
   } else if (UNKNOWN_PRICE_PROVIDERS.has(options.provider)) {
     // OpenAI-compatible third-party endpoint: don't apply OpenAI's price; leave unknown.
@@ -509,8 +565,6 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
     event.estimated_cost_cache_read_usd = null;
     event.billing_tier = "unknown";
   } else {
-    // One moment for every price lookup in this call (see effectivePrice).
-    const pricedAt = new Date();
     const cost = calculateCost(
       inputTokens,
       energyOutputTokens,
@@ -519,11 +573,13 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
       cacheCreationTokens,
       pricedAt,
     );
+    const cacheWriteCost = cost.cacheWriteCost * priceMultiplier;
+    const cacheReadCost = cost.cacheReadCost * priceMultiplier;
     event.estimated_cost_usd = cost.totalCost * priceMultiplier;
     event.estimated_cost_input_usd = cost.inputCost * priceMultiplier;
     event.estimated_cost_output_usd = cost.outputCost * priceMultiplier;
-    event.estimated_cost_cache_write_usd = cost.cacheWriteCost * priceMultiplier;
-    event.estimated_cost_cache_read_usd = cost.cacheReadCost * priceMultiplier;
+    event.estimated_cost_cache_write_usd = cacheWriteCost > 0 ? cacheWriteCost : null;
+    event.estimated_cost_cache_read_usd = cacheReadCost > 0 ? cacheReadCost : null;
     event.billing_tier = priceMultiplier === 1.0 ? cost.billingTier : `${cost.billingTier}×${priceMultiplier}`;
     if (cost.billingTier === "none") {
       event.estimated_cost_usd = null;
@@ -584,6 +640,48 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
     }
   }
 
+  // Provider-reported or request-selected price modes (flex, priority/fast,
+  // batch, US-only inference, and server-side tool fees). Model names alone
+  // are not evidence of batch billing in the AI SDK.
+  const priceMode = options.priceMode ?? null;
+  const reportedBatch = String(priceMode?.service_tier ?? "").toLowerCase() === "batch";
+  event.is_batch = reportedBatch;
+
+  if (priceMode) {
+    event.service_tier = priceMode.service_tier || priceMode.speed || null;
+  }
+  if (priceMode && event.estimated_cost_usd !== null) {
+    const adj = priceModeAdjustment(event.model, options.provider, priceMode, pricedAt);
+    for (const warning of adj.warnings) {
+      if (!event.vetch_warnings.includes(warning)) {
+        event.vetch_warnings.push(warning);
+      }
+    }
+    if (adj.factor === null) {
+      event.estimated_cost_usd = null;
+      event.estimated_cost_input_usd = null;
+      event.estimated_cost_output_usd = null;
+      event.estimated_cost_cache_write_usd = null;
+      event.estimated_cost_cache_read_usd = null;
+      event.cache_cost_saving_usd = null;
+      event.billing_tier = "none";
+    } else {
+      event.estimated_cost_usd *= adj.factor;
+      if (event.estimated_cost_input_usd !== null) event.estimated_cost_input_usd *= adj.factor;
+      if (event.estimated_cost_output_usd !== null) event.estimated_cost_output_usd *= adj.factor;
+      if (event.estimated_cost_cache_write_usd !== null) event.estimated_cost_cache_write_usd *= adj.factor;
+      if (event.estimated_cost_cache_read_usd !== null) event.estimated_cost_cache_read_usd *= adj.factor;
+      if (event.cache_cost_saving_usd !== null) event.cache_cost_saving_usd *= adj.factor;
+      if (adj.toolFees > 0) {
+        event.estimated_cost_tools_usd = adj.toolFees;
+        event.estimated_cost_usd += adj.toolFees;
+      }
+      if (adj.labels.length > 0) {
+        event.billing_tier = `${event.billing_tier} (${adj.labels.join(", ")})`;
+      }
+    }
+  }
+
   const bounds = confidenceBounds(event.estimated_energy_wh, event.energy_uncertainty_pct);
   event.energy_p5_wh = bounds.p5;
   event.energy_p95_wh = bounds.p95;
@@ -603,7 +701,7 @@ export async function enrichVetchEvent(event: VetchEvent, options: EnrichOptions
     modelKnown: energy.modelKnown,
     energyTier: energy.tier,
     pueTier: carbon.pueTier,
-    signalQuality: grid.signalQuality,
+    signalQuality: event.signal_quality,
     usageEstimated: event.usage_estimated,
     modelMatch: resolved.precision,
   });
@@ -1268,9 +1366,14 @@ function getCarbonIntensity(region: string | null | undefined): GridIntensity {
 }
 
 export function getProviderPue(model: string, providerHint: string = ""): [number, number, string] {
+  const provider = providerHint.toLowerCase();
+  // Self-hosted runs on the caller's own hardware, not a hyperscaler cloud
+  // inferred from the checkpoint name.
+  if (SELF_HOSTED_PROVIDERS.has(provider)) {
+    return [DEFAULT_PUE, 3, "industry average (no operator resolved)"];
+  }
   // Explicit hint: the caller names the operator, so the only open question is
   // whether that operator publishes its own figure.
-  const provider = providerHint.toLowerCase();
   if (provider in PROVIDER_PUE) {
     return [
       PROVIDER_PUE[provider]!,
@@ -1305,6 +1408,76 @@ function inferProviderFromModel(model: string): string | null {
     return "google";
   }
   return null;
+}
+
+function isReasoningComputeModel(model: string): boolean {
+  const resolved = resolveModelMatch(model);
+  if (resolved.known) {
+    const architecture = String(ENERGY[resolved.resolvedModel]?.architecture ?? "").toLowerCase();
+    if (architecture === "reasoning") {
+      return true;
+    }
+  }
+  const lower = model.toLowerCase();
+  if (["thinking", "reasoning", "deepseek-r1"].some((hint) => lower.includes(hint))) {
+    return true;
+  }
+  return ["o1", "o3", "o4"].some((prefix) => lower === prefix || lower.startsWith(`${prefix}-`));
+}
+
+const STANDARD_TIERS = new Set(["", "default", "auto", "standard"]);
+
+/** How a provider-reported price mode (flex, fast, priority, batch, US-only
+ * inference) and server-side tool fees adjust a call's list cost. Mirrors
+ * Python calculation.py::price_mode_adjustment. */
+export function priceModeAdjustment(
+  model: string,
+  provider: string,
+  mode: PriceMode,
+  at: Date = new Date(),
+): PriceModeAdjustment {
+  const match = resolveModelMatch(model, at);
+  const entry = PRICING[match.resolvedModel];
+  const modes = entry?.price_modes ?? {};
+  let factor = 1.0;
+  const labels: string[] = [];
+  const applied: Array<[string, string]> = [];
+
+  const tier = String(mode.service_tier ?? "").toLowerCase();
+  if (!STANDARD_TIERS.has(tier)) {
+    applied.push([tier === "priority" || tier === "fast" ? "fast" : tier, `${tier} tier`]);
+  }
+  if (String(mode.speed ?? "").toLowerCase() === "fast") {
+    applied.push(["fast", "fast mode"]);
+  }
+  if (String(mode.inference_geo ?? "").toLowerCase() === "us") {
+    applied.push(["us_inference", "US-only inference"]);
+  }
+
+  for (const [key, label] of applied) {
+    const multiplier = modes[key];
+    if (typeof multiplier !== "number" || !Number.isFinite(multiplier)) {
+      return {
+        factor: null,
+        labels: [label],
+        warnings: [`No published price for ${label} on '${model}', so its cost is blank.`],
+        toolFees: 0,
+      };
+    }
+    factor *= multiplier;
+    labels.push(`${label} ×${multiplier}`);
+  }
+
+  let toolFees = 0;
+  const searches = mode.web_search_requests;
+  if (typeof searches === "number" && Number.isInteger(searches) && searches > 0) {
+    const per1k = TOOL_FEES[provider]?.web_search_per_1k;
+    if (typeof per1k === "number" && Number.isFinite(per1k)) {
+      toolFees = searches * per1k / 1000;
+      labels.push(`${searches} web search(es)`);
+    }
+  }
+  return { factor, labels, warnings: [], toolFees };
 }
 
 function inferWueProviderFromModel(model: string): string | null {
@@ -1371,6 +1544,23 @@ function getUncertaintyPct(tier: number): number {
 
 // A defensive ceiling, as in Python's MAX_GRID_INTENSITY_GCO2E_KWH.
 const MAX_GRID_INTENSITY_GCO2E_KWH = 2000;
+
+function gridIntensityProblem(value: unknown): "invalid" | "capped" | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return "invalid";
+  }
+  if (value > MAX_GRID_INTENSITY_GCO2E_KWH) {
+    return "capped";
+  }
+  return null;
+}
+
+function formatGridValueForWarning(value: unknown): string {
+  if (typeof value === "number" && Number.isNaN(value)) {
+    return "nan";
+  }
+  return String(value);
+}
 
 /** Null for a value that is not a finite number of zero or more: carbon is then unknown. */
 function sanitizeIntensity(value: number): number | null {

@@ -11,7 +11,7 @@ import type {
   VetchTextUsage,
   VetchUsage,
 } from "./types.js";
-import { enrichVetchEvent, resolveModelMatch } from "./calculation.js";
+import { enrichVetchEvent, resolveModelMatch, type PriceMode } from "./calculation.js";
 import {
   deriveCapabilitiesInvoked,
   extractToolsInvoked,
@@ -97,7 +97,9 @@ export async function createVetchEvent(args: EventArgs): Promise<VetchEvent> {
     estimated_cost_output_usd: null,
     estimated_cost_cache_write_usd: null,
     estimated_cost_cache_read_usd: null,
+    estimated_cost_tools_usd: null,
     billing_tier: "unknown",
+    service_tier: null,
 
     signal_quality: "live",
     energy_tier: null,
@@ -184,6 +186,8 @@ export async function createVetchEvent(args: EventArgs): Promise<VetchEvent> {
     provider: string;
     region?: string;
     priceMultiplier?: number;
+    priceMode?: PriceMode | null;
+    reasoningTokensReported?: boolean;
     energyOverride?: import("./calculation.js").EnergyOverride | null;
     wueOverride?: number | null;
     wueBoundary?: string | null;
@@ -191,12 +195,17 @@ export async function createVetchEvent(args: EventArgs): Promise<VetchEvent> {
     wueUncertaintyPct?: number | null;
   } = {
     provider: modelInfo.provider,
+    reasoningTokensReported: getReasoningTokensOrUndefined(rawUsage) !== undefined,
   };
   if (args.options.region !== undefined) {
     enrichOptions.region = args.options.region;
   }
   if (args.options.priceMultiplier !== undefined) {
     enrichOptions.priceMultiplier = args.options.priceMultiplier;
+  }
+  const priceMode = extractPriceMode(args.result, args.streamObservation, rawUsage, args.params);
+  if (priceMode !== undefined) {
+    enrichOptions.priceMode = priceMode;
   }
   if (args.options.energyOverride !== undefined) {
     enrichOptions.energyOverride = args.options.energyOverride;
@@ -266,6 +275,104 @@ export function observeStreamPart(part: unknown, observation: VetchStreamObserva
   if (usage !== undefined) {
     observation.usage = usage;
   }
+  const providerMetadata = firstDefined(obj.providerMetadata, obj.experimental_providerMetadata);
+  if (providerMetadata !== undefined) {
+    observation.providerMetadata = providerMetadata;
+  }
+}
+
+function extractPriceMode(
+  result: unknown,
+  streamObservation: VetchStreamObservation | undefined,
+  rawUsage: unknown,
+  params: unknown,
+): PriceMode | undefined {
+  const resultObj = asRecord(result);
+  const responseBody = asRecord(asRecord(resultObj?.response)?.body);
+  const usageObj = asRecord(rawUsage);
+  const usageRaw = asRecord(usageObj?.raw);
+  const providerMeta = asRecord(
+    firstDefined(
+      streamObservation?.providerMetadata,
+      resultObj?.providerMetadata,
+      resultObj?.experimental_providerMetadata,
+    ),
+  );
+  const metaOpenai = asRecord(providerMeta?.openai);
+  const metaAnthropic = asRecord(providerMeta?.anthropic);
+  const metaAnthropicUsage = asRecord(metaAnthropic?.usage);
+
+  const paramsObj = asRecord(params);
+  const providerOptions = asRecord(paramsObj?.providerOptions);
+  const optOpenai = asRecord(providerOptions?.openai);
+  const optAnthropic = asRecord(providerOptions?.anthropic);
+  const optVetch = asRecord(providerOptions?.vetch);
+
+  const serviceTier = firstString(
+    resultObj?.service_tier,
+    resultObj?.serviceTier,
+    responseBody?.service_tier,
+    usageObj?.service_tier,
+    usageObj?.serviceTier,
+    usageRaw?.service_tier,
+    metaOpenai?.serviceTier,
+    metaOpenai?.service_tier,
+    metaAnthropic?.serviceTier,
+    metaAnthropic?.service_tier,
+    metaAnthropicUsage?.service_tier,
+    optOpenai?.serviceTier,
+    optOpenai?.service_tier,
+    optAnthropic?.serviceTier,
+    optAnthropic?.service_tier,
+    optVetch?.serviceTier,
+    optVetch?.service_tier,
+  );
+  const speed = firstString(
+    resultObj?.speed,
+    responseBody?.speed,
+    usageObj?.speed,
+    usageRaw?.speed,
+    metaAnthropic?.speed,
+    metaAnthropicUsage?.speed,
+    optAnthropic?.speed,
+    optVetch?.speed,
+  );
+  const inferenceGeo = firstString(
+    resultObj?.inference_geo,
+    resultObj?.inferenceGeo,
+    responseBody?.inference_geo,
+    usageObj?.inference_geo,
+    usageRaw?.inference_geo,
+    metaAnthropic?.inference_geo,
+    metaAnthropic?.inferenceGeo,
+    metaAnthropicUsage?.inference_geo,
+    optAnthropic?.inference_geo,
+    optAnthropic?.inferenceGeo,
+    optVetch?.inference_geo,
+    optVetch?.inferenceGeo,
+  );
+  const serverToolUse = asRecord(
+    firstDefined(
+      usageObj?.server_tool_use,
+      usageRaw?.server_tool_use,
+      metaAnthropic?.server_tool_use,
+      metaAnthropicUsage?.server_tool_use,
+    ),
+  );
+  const webSearchRequests = firstNumberOrUndefined(
+    serverToolUse?.web_search_requests,
+    usageObj?.web_search_requests,
+    metaAnthropic?.web_search_requests,
+  );
+
+  const mode: PriceMode = {};
+  if (serviceTier !== undefined) mode.service_tier = serviceTier;
+  if (speed !== undefined) mode.speed = speed;
+  if (inferenceGeo !== undefined) mode.inference_geo = inferenceGeo;
+  if (webSearchRequests !== undefined && webSearchRequests > 0) {
+    mode.web_search_requests = webSearchRequests;
+  }
+  return Object.keys(mode).length > 0 ? mode : undefined;
 }
 
 // AI SDK 7: "provider stream ended without a completion signal; output may be incomplete".
@@ -636,10 +743,14 @@ function countImagesInValue(value: unknown, depth: number): number {
   return countImagesInValue(firstDefined(obj.content, obj.parts), depth + 1);
 }
 
-function getReasoningTokens(rawUsage: unknown): number {
+function getReasoningTokensOrUndefined(rawUsage: unknown): number | undefined {
   const obj = asRecord(rawUsage);
   const outputTokens = asRecord(obj?.outputTokens);
-  return firstNumber(outputTokens?.reasoning, obj?.reasoningTokens, obj?.reasoning_tokens);
+  return firstNumberOrUndefined(outputTokens?.reasoning, obj?.reasoningTokens, obj?.reasoning_tokens);
+}
+
+function getReasoningTokens(rawUsage: unknown): number {
+  return getReasoningTokensOrUndefined(rawUsage) ?? 0;
 }
 
 function getCacheReadTokens(rawUsage: unknown): number | null {

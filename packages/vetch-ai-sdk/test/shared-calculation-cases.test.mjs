@@ -21,9 +21,27 @@ const NUMERIC_FIELDS = [
   "water_l",
 ];
 
-// Reasoning-capable models where Python emits a per-call warning when
-// reasoning_output_tokens == 0, while TypeScript surfaces REASONING-001 only
-// as a session advisory after 3 calls.
+const OPEN_WEIGHT_MODELS = new Set([
+  "gemma-4-31b-it",
+  "llama-3-70b",
+  "llama-3.1-8b",
+  "llama-3.1-70b",
+  "llama-3.1-405b",
+  "llama-3.3-70b",
+  "mixtral-8x7b",
+  "mixtral-8x22b",
+]);
+
+const PYTHON_AWS_GUESSED_OPEN_WEIGHT_MODELS = new Set([
+  "llama-3-70b",
+  "llama-3.1-8b",
+  "llama-3.1-70b",
+  "llama-3.1-405b",
+  "llama-3.3-70b",
+  "mixtral-8x7b",
+  "mixtral-8x22b",
+]);
+
 const REASONING_MODELS = new Set([
   "claude-3.7-sonnet-thinking",
   "deepseek-r1",
@@ -52,107 +70,56 @@ const REASONING_MODELS = new Set([
   "o4-mini",
 ]);
 
-const OPEN_WEIGHT_MODELS = new Set([
-  "gemma-4-31b-it",
-  "llama-3-70b",
-  "llama-3.1-8b",
-  "llama-3.1-70b",
-  "llama-3.1-405b",
-  "llama-3.3-70b",
-  "mixtral-8x7b",
-  "mixtral-8x22b",
-]);
-
-const AWS_INFERRED_OPEN_WEIGHT_MODELS = new Set([
-  "llama-3-70b",
-  "llama-3.1-8b",
-  "llama-3.1-70b",
-  "llama-3.1-405b",
-  "llama-3.3-70b",
-  "mixtral-8x7b",
-  "mixtral-8x22b",
-]);
-
 /**
- * Known disagreements between TypeScript (packages/vetch-ai-sdk/src/calculation.ts)
- * and the Python reference (src/vetch/calculation.py + src/vetch/wrapper.py).
+ * Known differences between TypeScript and the Python reference that are
+ * waiting on a Python-side fix or are scoped out of the AI SDK middleware.
  *
- * Do not silently mask or work around these. Each entry names the exact fields
- * that disagree and why; every other field on the same case is still asserted
- * strictly, and the test verifies each marked difference still holds so fixes
- * cannot leave stale entries behind.
+ * Every unmarked field on a listed case is still asserted strictly, and the
+ * test fails if a listed difference disappears so entries cannot go stale.
  */
 export const KNOWN_DIFFERENCES = [
   {
-    id: "zero_cache_read_cost_null_vs_zero",
-    fields: ["cost_cache_read_usd"],
-    matches: (c) => c.expected.billing_tier !== "none" && c.expected.cost_cache_read_usd === null,
-    cause:
-      "Python wrapper.py converts 0.0 cache-read cost to null on emitted events; "
-      + "TypeScript calculation.ts emits 0 on priced calls.",
-  },
-  {
-    id: "zero_cache_write_cost_null_vs_zero",
-    fields: ["cost_cache_write_usd"],
-    matches: (c) => c.expected.billing_tier !== "none" && c.expected.cost_cache_write_usd === null,
-    cause:
-      "Python wrapper.py converts 0.0 cache-write cost to null on emitted events; "
-      + "TypeScript calculation.ts emits 0 on priced calls.",
-  },
-  {
-    id: "open_weights_pue_inference",
+    id: "open_weights_pue_host_guess",
     fields: ["carbon_g"],
     matches: (c) =>
-      AWS_INFERRED_OPEN_WEIGHT_MODELS.has(c.inputs.model)
+      PYTHON_AWS_GUESSED_OPEN_WEIGHT_MODELS.has(c.inputs.model)
       && (c.inputs.provider === null || c.inputs.provider === "self-hosted"),
-    cause:
-      "Python _infer_provider_from_model maps llama-* and mixtral-* to aws (PUE 1.14); "
-      + "TypeScript inferProviderFromModel omits them and falls back to DEFAULT_PUE (1.2).",
+    cause: "Python guesses the host from the model name; Cursor removes that.",
   },
   {
-    id: "anthropic_disjoint_cache_input",
-    fields: ["energy_wh", "carbon_g", "cost_input_usd", "cost_usd"],
-    matches: (c) => c.id === "cache/claude-sonnet-4-6/read-and-write",
-    cause:
-      "Python treats Anthropic input_tokens as disjoint from cache read/write tokens "
-      + "(adding them to prompt_tokens); TypeScript assumes AI SDK 6 normalized inclusive totals.",
-  },
-  {
-    id: "batch_discount_not_implemented",
+    id: "batch_model_name_detection",
     fields: ["billing_tier", "cost_usd", "cost_input_usd", "cost_output_usd"],
-    matches: (c) => c.inputs.batch === true,
+    matches: (c) => c.id === "batch/gpt-4o-batch/name",
     cause:
-      "Python wrapper.py applies a 50% batch discount for -batch model names and "
-      + "service_tier='batch' price_modes; TypeScript does not implement batch pricing.",
+      "AI SDK batch jobs run through a separate experimental API the middleware "
+      + "does not see, and a model name containing 'batch' is not evidence of "
+      + "batch billing; only provider-reported price_modes apply.",
   },
   {
-    id: "reasoning_model_missing_tokens_warning",
+    id: "reasoning_reported_zero_warning",
     fields: ["warnings"],
     matches: (c) => REASONING_MODELS.has(c.inputs.model),
-    cause:
-      "Python prepare_inference_metrics emits a per-call warning when a reasoning-capable "
-      + "model reports 0 reasoning tokens; TypeScript only emits REASONING-001 as a session advisory.",
+    cause: "Python warns on a reported 0 until Cursor fixes it.",
   },
+];
+
+/**
+ * Deliberate differences between the two SDKs (not bugs).
+ */
+export const INTENDED_DIFFERENCES = [
   {
     id: "open_weights_warning_wording",
     fields: ["warnings"],
     matches: (c) =>
       OPEN_WEIGHT_MODELS.has(c.inputs.model) && c.expected.billing_tier === "none",
     cause:
-      "Python warning says \"Pass provider_hint='self-hosted' when you run it yourself.\"; "
-      + "TypeScript warning says \"Route it as self-hosted when you run it yourself.\"",
-  },
-  {
-    id: "nan_grid_warning_missing",
-    fields: ["warnings"],
-    matches: (c) => c.id === "edge/nan-grid-intensity",
-    cause:
-      "Python emits a warning when grid intensity is NaN; TypeScript sanitizeIntensity "
-      + "returns null carbon without adding a warning to vetch_warnings.",
+      "Each SDK names its own remediation: Python advises "
+      + "\"Pass provider_hint='self-hosted' when you run it yourself.\" while TypeScript "
+      + "advises \"Route it as self-hosted when you run it yourself.\"",
   },
 ];
 
-function makeBaseEvent(inputs) {
+function makeBaseEvent(inputs, tsInputTokens) {
   return {
     schema_version: "2",
     vetch_version: "0.0.0",
@@ -165,9 +132,9 @@ function makeBaseEvent(inputs) {
     multimodal: false,
     usage: {
       text: {
-        input_tokens: inputs.input_tokens,
+        input_tokens: tsInputTokens,
         output_tokens: inputs.output_tokens,
-        total_tokens: inputs.input_tokens + inputs.output_tokens,
+        total_tokens: tsInputTokens + inputs.output_tokens,
       },
       image: null,
       audio: null,
@@ -184,7 +151,9 @@ function makeBaseEvent(inputs) {
     estimated_cost_output_usd: null,
     estimated_cost_cache_write_usd: null,
     estimated_cost_cache_read_usd: null,
+    estimated_cost_tools_usd: null,
     billing_tier: "unknown",
+    service_tier: null,
     signal_quality: "live",
     energy_tier: null,
     energy_uncertainty_pct: null,
@@ -284,11 +253,26 @@ async function evaluateInTypeScript(inputs) {
     inputs.grid_intensity_gco2e_kwh === "NaN"
       ? Number.NaN
       : inputs.grid_intensity_gco2e_kwh;
+
+  // Raw Anthropic usage (Python's input) reports fresh input_tokens disjoint
+  // from cache read and cache write tokens; the Vercel AI SDK reports total
+  // inclusive input tokens. Convert the Anthropic input to the AI SDK
+  // convention so both sides price the exact same call.
+  const tsInputTokens = inputs.provider === "anthropic"
+    ? inputs.input_tokens + inputs.cache_read_tokens + inputs.cache_creation_tokens
+    : inputs.input_tokens;
+
+  const priceMode = inputs.batch && !inputs.model.toLowerCase().includes("batch")
+    ? { service_tier: "batch" }
+    : null;
+
   const match = resolveModelMatch(inputs.model);
-  const event = await enrichVetchEvent(makeBaseEvent(inputs), {
+  const event = await enrichVetchEvent(makeBaseEvent(inputs, tsInputTokens), {
     provider: inputs.provider ?? "",
     region: inputs.region ?? null,
     gridIntensityGco2eKwh: grid,
+    priceMode,
+    reasoningTokensReported: true,
     energyOverride: null,
   });
   return {
@@ -312,31 +296,32 @@ describe("shared calculation cases (TypeScript vs Python reference)", () => {
     vi.useRealTimers();
   });
 
-  const hitCounts = new Map(KNOWN_DIFFERENCES.map((entry) => [entry.id, 0]));
+  const allDiffEntries = [...KNOWN_DIFFERENCES, ...INTENDED_DIFFERENCES];
+  const hitCounts = new Map(allDiffEntries.map((entry) => [entry.id, 0]));
 
   for (const testCase of FIXTURE.cases) {
     it(testCase.id, async () => {
       const actual = await evaluateInTypeScript(testCase.inputs);
       const expected = testCase.expected;
 
-      const knownFields = new Map();
-      for (const entry of KNOWN_DIFFERENCES) {
+      const allowedDiffFields = new Map();
+      for (const entry of allDiffEntries) {
         if (entry.matches(testCase)) {
           hitCounts.set(entry.id, (hitCounts.get(entry.id) ?? 0) + 1);
           for (const field of entry.fields) {
-            knownFields.set(field, entry.id);
+            allowedDiffFields.set(field, entry.id);
           }
         }
       }
 
       for (const field of [...EXACT_FIELDS, ...NUMERIC_FIELDS, "warnings"]) {
         const matches = fieldMatches(field, actual[field], expected[field]);
-        const knownId = knownFields.get(field);
-        if (knownId) {
+        const diffId = allowedDiffFields.get(field);
+        if (diffId) {
           expect(
             matches,
-            `${testCase.id}.${field} is listed under KNOWN_DIFFERENCES (${knownId}) `
-              + "but now matches Python; remove it from KNOWN_DIFFERENCES.",
+            `${testCase.id}.${field} is listed as a difference (${diffId}) `
+              + "but now matches Python; remove it from the list.",
           ).toBe(false);
         } else {
           expect(
@@ -349,9 +334,9 @@ describe("shared calculation cases (TypeScript vs Python reference)", () => {
     });
   }
 
-  it("has no stale entries in KNOWN_DIFFERENCES", () => {
-    for (const entry of KNOWN_DIFFERENCES) {
-      expect(hitCounts.get(entry.id), `KNOWN_DIFFERENCES entry ${entry.id} matched 0 cases`).toBeGreaterThan(0);
+  it("has no stale entries in KNOWN_DIFFERENCES or INTENDED_DIFFERENCES", () => {
+    for (const entry of allDiffEntries) {
+      expect(hitCounts.get(entry.id), `difference entry ${entry.id} matched 0 cases`).toBeGreaterThan(0);
     }
   });
 });

@@ -124,7 +124,9 @@ export interface VetchEvent {
   estimated_cost_output_usd: number | null;
   estimated_cost_cache_write_usd: number | null;
   estimated_cost_cache_read_usd: number | null;
+  estimated_cost_tools_usd?: number | null;
   billing_tier: string;
+  service_tier?: string | null;
 
   signal_quality: VetchSignalQuality;
   energy_tier: number | null;
@@ -306,6 +308,8 @@ export interface VetchRequestMetadata {
 export interface VetchStreamObservation {
   /** Raw provider usage object from the stream `finish` part (LanguageModelV3Usage shape; V4 is the same). */
   usage?: unknown;
+  /** Provider metadata from the stream `finish` part, when reported. */
+  providerMetadata?: unknown;
   finishReason?: string;
   rawFinishReason?: unknown;
   /** True after a stream `finish` part is observed. */
